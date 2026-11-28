@@ -76,7 +76,12 @@ jobs:
         run: cmake --build plugin/build/win32 --config Release
       - name: Test
         run: ctest --test-dir plugin/build/win32 -C Release --output-on-failure
-      # Only present when the EuroScope SDK files are in the repository.
+      # Without the EuroScope SDK files the DLL is skipped; with them, a
+      # missing DLL is a failure rather than a quiet warning.
+      - name: Check the DLL was built
+        if: hashFiles('plugin/third_party/euroscope/EuroScopePlugIn.h') != ''
+        shell: bash
+        run: test -f plugin/build/win32/Release/SituscopeBridge.dll
       - uses: actions/upload-artifact@v4
         with:
           name: SituscopeBridge

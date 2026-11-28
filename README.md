@@ -20,8 +20,9 @@ Drag to pan, scroll to zoom. On Linux, first install
 
 ## Use it with EuroScope
 
-1. Build the plugin (below) and load `SituscopeBridge.dll` in EuroScope:
-   *Other Set → Plug-ins → Load*.
+1. Get `SituscopeBridge.dll` from the latest
+   [CI run](https://github.com/Mi1h0use/situscope/actions) (or build it, below)
+   and load it in EuroScope: *Other Set → Plug-ins → Load*.
 2. Start the display with your own sector file:
 
 ```bash
@@ -41,8 +42,7 @@ and start the display with
 
 ## Build the plugin (Windows)
 
-Needs Visual Studio 2022 with the C++ workload, and the EuroScope SDK files
-described in [`plugin/third_party/euroscope`](plugin/third_party/euroscope/README.md).
+Needs Visual Studio 2022 with the C++ workload.
 
 ```bash
 cmake --preset win32 -S plugin

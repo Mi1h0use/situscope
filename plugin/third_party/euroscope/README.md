@@ -1,14 +1,8 @@
 # EuroScope plugin SDK
 
-The bridge DLL needs two files from the EuroScope plugin development kit:
+`EuroScopePlugIn.h` and `EuroScopePlugInDll.lib` are the EuroScope plugin
+development kit, as shipped in the `PlugInEnvironment` folder of a EuroScope
+installation. They are kept unmodified.
 
-- `EuroScopePlugIn.h`
-- `EuroScopePlugInDll.lib`
-
-They ship with EuroScope, in the `PlugInEnvironment` folder of the
-installation (typically `C:\Program Files (x86)\EuroScope\PlugInEnvironment`).
-Copy both into this folder, or point CMake elsewhere with
-`-DEUROSCOPE_SDK_DIR=<folder>`.
-
-Without them the build still succeeds but only produces the portable bridge
-code and its tests, not the DLL.
+To build against a different SDK version, replace both files or point CMake
+at another folder with `-DEUROSCOPE_SDK_DIR=<folder>`.

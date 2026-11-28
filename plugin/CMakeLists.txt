@@ -58,7 +58,7 @@ elseif(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(WARNING "64-bit build: the plugin DLL is skipped. Configure with -A Win32.")
 elseif(NOT _sdk_ok)
   message(WARNING "EuroScope SDK not found in ${EUROSCOPE_SDK_DIR}: the plugin DLL is "
-                  "skipped. See third_party/euroscope/README.md.")
+                  "skipped.")
 else()
   add_library(SituscopeBridge SHARED
     src/bridge_plugin.cpp
@@ -73,6 +73,7 @@ else()
     SITU_BRIDGE_VERSION="${PROJECT_VERSION}"
     _CRT_SECURE_NO_WARNINGS
   )
-  # The SDK header is not warning-clean at /W4.
+  # The SDK header is not warning-clean at /W4. It also relies on MSVC's
+  # permissive mode, so /permissive- (implied by C++20) must stay off here.
   target_compile_options(SituscopeBridge PRIVATE /W3)
 endif()

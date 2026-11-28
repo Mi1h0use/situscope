@@ -68,10 +68,11 @@ fn check(name: &str, actual: &Pixmap) {
         (actual.width(), actual.height()),
         "size changed"
     );
-    let different = expected
-        .data()
-        .chunks_exact(4)
-        .zip(actual.data().chunks_exact(4))
+    let (expected_px, _) = expected.data().as_chunks::<4>();
+    let (actual_px, _) = actual.data().as_chunks::<4>();
+    let different = expected_px
+        .iter()
+        .zip(actual_px)
         .filter(|(a, b)| {
             a.iter()
                 .zip(*b)
