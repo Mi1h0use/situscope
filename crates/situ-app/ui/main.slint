@@ -1,4 +1,4 @@
-import { Button, LineEdit } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit } from "std-widgets.slint";
 
 export component MainWindow inherits Window {
     title: "Situscope";
@@ -13,6 +13,10 @@ export component MainWindow inherits Window {
     in property <string> status;
     in property <bool> connected;
     in-out property <string> address;
+    in property <[string]> asr-names;
+    in-out property <int> asr-index;
+    in-out property <string> filter-low;
+    in-out property <string> filter-high;
     out property <length> scope-width: area.width;
     out property <length> scope-height: area.height;
 
@@ -21,6 +25,8 @@ export component MainWindow inherits Window {
     callback zoomed(x: length, y: length, delta: float);
     callback connect-requested(address: string);
     callback demo-requested();
+    callback asr-selected(index: int);
+    callback filter-changed(low: string, high: string);
 
     VerticalLayout {
         spacing: 0;
@@ -49,6 +55,36 @@ export component MainWindow inherits Window {
                 Button {
                     text: "Demo traffic";
                     clicked => { root.demo-requested(); }
+                }
+                Text {
+                    text: "Display";
+                    color: #c8ccd0;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    width: 200px;
+                    model: root.asr-names;
+                    current-index <=> root.asr-index;
+                    selected => { root.asr-selected(self.current-index); }
+                }
+                Text {
+                    text: "Alt filter";
+                    color: #c8ccd0;
+                    vertical-alignment: center;
+                }
+                LineEdit {
+                    width: 56px;
+                    text <=> root.filter-low;
+                    placeholder-text: "low";
+                    input-type: number;
+                    edited => { root.filter-changed(root.filter-low, root.filter-high); }
+                }
+                LineEdit {
+                    width: 56px;
+                    text <=> root.filter-high;
+                    placeholder-text: "high";
+                    input-type: number;
+                    edited => { root.filter-changed(root.filter-low, root.filter-high); }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }

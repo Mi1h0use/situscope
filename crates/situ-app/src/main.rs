@@ -6,16 +6,21 @@
 mod source;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use situ_core::asr::Asr;
+use situ_core::ese::{EseData, FreeText};
 use situ_core::geo::{LatLon, Projection, View};
 use situ_core::sector::SectorData;
 use situ_core::store::TrafficStore;
+use situ_core::symbology::Symbology;
 use situ_proto::{ServerMessage, DEFAULT_PORT};
-use situ_render::{PreparedSector, Rasterizer, Style};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use situ_render::{AltitudeFilter, PreparedSector, Rasterizer, Style};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 use source::{Source, SourceEvent, SourceSpec};
 
@@ -33,6 +38,10 @@ OPTIONS:
     --demo [COUNT]          Show built-in synthetic traffic instead
     --replay <FILE>         Play back a recorded session instead
     --sector <FILE>         Sector file (.sct) to draw as background
+    --asr <FILE>            Display definition (.asr) to open with
+    --asr-dir <DIR>         Where to look for .asr files to choose from
+                            [default: the sector file's folder]
+    --symbology <FILE>      EuroScope symbology settings, for map colours
     --center <LAT,LON>      Centre of the display, in decimal degrees
     -h, --help              Print this help
 
@@ -50,6 +59,9 @@ struct Options {
     address: String,
     token: String,
     sector: Option<PathBuf>,
+    asr: Option<PathBuf>,
+    asr_dir: Option<PathBuf>,
+    symbology: Option<PathBuf>,
     center: Option<LatLon>,
     /// Development aid: save the window to this PNG, then exit.
     screenshot: Option<PathBuf>,
@@ -62,6 +74,9 @@ fn parse_args() -> Result<Option<Options>, String> {
     let mut demo = None;
     let mut replay = None;
     let mut sector = std::env::var_os("SITUSCOPE_SECTOR").map(PathBuf::from);
+    let mut asr = None;
+    let mut asr_dir = None;
+    let mut symbology = None;
     let mut center = None;
     let mut screenshot = None;
     let mut screenshot_after = 3.0;
@@ -74,6 +89,9 @@ fn parse_args() -> Result<Option<Options>, String> {
             "--token" => token = value("--token")?,
             "--replay" => replay = Some(PathBuf::from(value("--replay")?)),
             "--sector" => sector = Some(PathBuf::from(value("--sector")?)),
+            "--asr" => asr = Some(PathBuf::from(value("--asr")?)),
+            "--asr-dir" => asr_dir = Some(PathBuf::from(value("--asr-dir")?)),
+            "--symbology" => symbology = Some(PathBuf::from(value("--symbology")?)),
             "--center" => {
                 let v = value("--center")?;
                 let parsed = v.split_once(',').and_then(|(lat, lon)| {
@@ -125,6 +143,9 @@ fn parse_args() -> Result<Option<Options>, String> {
         address,
         token,
         sector,
+        asr,
+        asr_dir,
+        symbology,
         center,
         screenshot,
         screenshot_after,
@@ -137,6 +158,13 @@ struct App {
     /// In physical pixels.
     view: View,
     sector: Option<SectorData>,
+    free_text: Vec<FreeText>,
+    /// Display definitions to choose from, in menu order.
+    asr_files: Vec<PathBuf>,
+    asr: Option<Asr>,
+    filter: AltitudeFilter,
+    /// Area to zoom to once the size of the scope is known.
+    pending_area: Option<(LatLon, LatLon)>,
     prepared: Option<PreparedSector>,
     style: Style,
     rasterizer: Rasterizer,
@@ -155,13 +183,67 @@ struct App {
 impl App {
     fn set_projection(&mut self, center: LatLon) {
         self.projection = Projection::new(center);
-        self.prepared = self
-            .sector
-            .as_ref()
-            .map(|s| PreparedSector::new(s, &self.projection, &self.style));
+        self.prepared = self.sector.as_ref().map(|s| {
+            PreparedSector::with_selection(
+                s,
+                &self.free_text,
+                self.asr.as_ref(),
+                &self.projection,
+                &self.style,
+            )
+        });
         self.view.center_x = 0.0;
         self.view.center_y = 0.0;
         self.dirty = true;
+    }
+
+    /// Switches to one of `asr_files`, or back to showing the whole sector
+    /// file. Returns false if the file cannot be read.
+    fn select_asr(&mut self, index: Option<usize>) -> bool {
+        let asr = match index.and_then(|i| self.asr_files.get(i)) {
+            Some(path) => match Asr::load(path) {
+                Ok(asr) => Some(asr),
+                Err(e) => {
+                    self.notice = format!("{}: {e}", path.display());
+                    self.dirty = true;
+                    return false;
+                }
+            },
+            None => None,
+        };
+        self.filter = AltitudeFilter {
+            below_ft: asr.as_ref().map_or(0, |a| a.below_ft),
+            above_ft: asr.as_ref().map_or(0, |a| a.above_ft),
+        };
+        self.view
+            .set_rotation_deg(asr.as_ref().map_or(0.0, |a| a.rotation_deg));
+        let area = asr.as_ref().and_then(|a| a.window_area);
+        self.asr = asr;
+        match area {
+            Some((sw, ne)) => {
+                self.auto_center = false;
+                self.set_projection(LatLon::new(
+                    (sw.lat + ne.lat) / 2.0,
+                    (sw.lon + ne.lon) / 2.0,
+                ));
+                self.pending_area = Some((sw, ne));
+                self.fit_pending_area();
+            }
+            None => self.set_projection(self.projection.center()),
+        }
+        true
+    }
+
+    fn fit_pending_area(&mut self) {
+        // Before the window is laid out the scope is one pixel across.
+        if self.view.width < 2.0 || self.view.height < 2.0 {
+            return;
+        }
+        if let Some((sw, ne)) = self.pending_area.take() {
+            self.view
+                .fit(self.projection.project(sw), self.projection.project(ne));
+            self.dirty = true;
+        }
     }
 
     fn switch_source(&mut self, spec: SourceSpec) {
@@ -231,12 +313,13 @@ impl App {
 
     fn render(&mut self) -> Option<Image> {
         let (w, h) = (self.view.width as u32, self.view.height as u32);
-        let list = situ_render::scope::build(
+        let list = situ_render::scope::build_filtered(
             self.prepared.as_ref(),
             &self.store,
             &self.projection,
             &self.view,
             &self.style,
+            self.filter,
         );
         let pixmap = self.rasterizer.render(&list, w, h)?;
         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pixmap.data(), w, h);
@@ -286,6 +369,39 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             }
         });
 
+    // Labels live in the .ese file that ships next to the sector file.
+    let free_text = options
+        .sector
+        .as_ref()
+        .and_then(|path| EseData::load(&path.with_extension("ese")).ok())
+        .map(|ese| ese.free_text)
+        .unwrap_or_default();
+
+    let search_dir = options
+        .asr_dir
+        .clone()
+        .or_else(|| Some(options.sector.as_ref()?.parent()?.to_path_buf()));
+    let mut asr_files = Vec::new();
+    let mut symbology_file = options.symbology.clone();
+    if let Some(dir) = &search_dir {
+        let look_for_symbology = symbology_file.is_none();
+        find_display_files(dir, 4, &mut asr_files, &mut |path| {
+            if look_for_symbology && symbology_file.is_none() {
+                symbology_file = Some(path.to_path_buf());
+            }
+        });
+    }
+    asr_files.sort_by_key(|p| p.file_name().map(|n| n.to_ascii_lowercase()));
+    if let Some(path) = &options.asr {
+        if !asr_files.contains(path) {
+            asr_files.insert(0, path.clone());
+        }
+    }
+    let mut style = Style::default();
+    if let Some(Ok(symbology)) = symbology_file.as_deref().map(Symbology::load) {
+        style.apply_symbology(&symbology);
+    }
+
     let fixed_center = options
         .center
         .or_else(|| sector.as_ref().and_then(|s| s.default_center()));
@@ -294,8 +410,13 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         projection: Projection::new(DEFAULT_CENTER),
         view: View::new(1.0, 1.0, DEFAULT_PX_PER_NM),
         sector,
+        free_text,
+        asr_files,
+        asr: None,
+        filter: AltitudeFilter::default(),
+        pending_area: None,
         prepared: None,
-        style: Style::default(),
+        style,
         rasterizer: Rasterizer::new(),
         source: source::spawn(options.source),
         token: options.token,
@@ -309,6 +430,24 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     }));
     app.borrow_mut()
         .set_projection(fixed_center.unwrap_or(DEFAULT_CENTER));
+
+    // Entry 0 of the menu shows the whole sector file.
+    let mut names: Vec<SharedString> = vec!["All of sector file".into()];
+    names.extend(app.borrow().asr_files.iter().map(|p| {
+        p.file_stem()
+            .map(|n| n.to_string_lossy().trim().to_owned())
+            .unwrap_or_default()
+            .into()
+    }));
+    ui.set_asr_names(ModelRc::new(VecModel::from(names)));
+    if let Some(path) = &options.asr {
+        let mut app = app.borrow_mut();
+        let index = app.asr_files.iter().position(|p| p == path);
+        if app.select_asr(index) {
+            ui.set_asr_index(index.map_or(0, |i| i as i32 + 1));
+        }
+        show_filter(&ui, app.filter);
+    }
 
     // Slint reports logical pixels; the scope works in physical ones.
     let scale = {
@@ -348,6 +487,30 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             // One mouse wheel notch is about 60-120 units depending on the OS.
             let factor = (delta as f64 / 400.0).clamp(-1.0, 1.0).exp();
             app.view.zoom_at(x as f64 * s, y as f64 * s, factor);
+            app.dirty = true;
+        }
+    });
+    ui.on_asr_selected({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |index| {
+            let mut app = app.borrow_mut();
+            app.select_asr((index as usize).checked_sub(1));
+            if let Some(ui) = weak.upgrade() {
+                show_filter(&ui, app.filter);
+            }
+        }
+    });
+    ui.on_filter_changed({
+        let app = app.clone();
+        move |low, high| {
+            let mut app = app.borrow_mut();
+            // Typed in hundreds of feet, as on the real displays.
+            let level = |s: &str| s.trim().parse::<i32>().map_or(0, |v| v.max(0) * 100);
+            app.filter = AltitudeFilter {
+                below_ft: level(&low),
+                above_ft: level(&high),
+            };
             app.dirty = true;
         }
     });
@@ -401,6 +564,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 }
                 app.dirty = true;
             }
+            app.fit_pending_area();
 
             if app.dirty {
                 app.dirty = false;
@@ -427,6 +591,46 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
+}
+
+fn show_filter(ui: &MainWindow, filter: AltitudeFilter) {
+    let level = |ft: i32| {
+        if ft > 0 {
+            format!("{:03}", ft / 100)
+        } else {
+            String::new()
+        }
+    };
+    ui.set_filter_low(level(filter.below_ft).into());
+    ui.set_filter_high(level(filter.above_ft).into());
+}
+
+/// Collects `.asr` files under `dir`, and reports any file that looks like
+/// EuroScope symbology settings.
+fn find_display_files(
+    dir: &Path,
+    depth: u32,
+    asr: &mut Vec<PathBuf>,
+    symbology: &mut dyn FnMut(&Path),
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                find_display_files(&path, depth - 1, asr, symbology);
+            }
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".asr") {
+            asr.push(path);
+        } else if name.ends_with(".txt") && name.contains("symbology") {
+            symbology(&path);
+        }
+    }
 }
 
 fn save_screenshot(ui: &MainWindow, path: &std::path::Path) -> Result<(), String> {

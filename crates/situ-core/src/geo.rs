@@ -107,6 +107,9 @@ pub struct View {
     pub px_per_nm: f64,
     pub width: f64,
     pub height: f64,
+    rotation_deg: f64,
+    rot_sin: f64,
+    rot_cos: f64,
 }
 
 impl View {
@@ -120,35 +123,80 @@ impl View {
             px_per_nm,
             width,
             height,
+            rotation_deg: 0.0,
+            rot_sin: 0.0,
+            rot_cos: 1.0,
         }
     }
 
+    /// Clockwise rotation of the map. With the local magnetic variation
+    /// (west positive) this puts magnetic north at the top.
+    pub fn rotation_deg(&self) -> f64 {
+        self.rotation_deg
+    }
+
+    pub fn set_rotation_deg(&mut self, degrees: f64) {
+        self.rotation_deg = degrees;
+        (self.rot_sin, self.rot_cos) = degrees.to_radians().sin_cos();
+    }
+
     pub fn to_screen(&self, x: f64, y: f64) -> (f32, f32) {
+        let (dx, dy) = (x - self.center_x, y - self.center_y);
+        let rx = dx * self.rot_cos + dy * self.rot_sin;
+        let ry = dy * self.rot_cos - dx * self.rot_sin;
         (
-            (self.width / 2.0 + (x - self.center_x) * self.px_per_nm) as f32,
-            (self.height / 2.0 - (y - self.center_y) * self.px_per_nm) as f32,
+            (self.width / 2.0 + rx * self.px_per_nm) as f32,
+            (self.height / 2.0 - ry * self.px_per_nm) as f32,
         )
     }
 
     pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
-        (
-            self.center_x + (sx - self.width / 2.0) / self.px_per_nm,
-            self.center_y - (sy - self.height / 2.0) / self.px_per_nm,
-        )
+        let (dx, dy) = self.unrotate(
+            (sx - self.width / 2.0) / self.px_per_nm,
+            -(sy - self.height / 2.0) / self.px_per_nm,
+        );
+        (self.center_x + dx, self.center_y + dy)
     }
 
     /// Moves the map by a screen-space delta (dragging right moves it right).
     pub fn pan_px(&mut self, dx: f64, dy: f64) {
-        self.center_x -= dx / self.px_per_nm;
-        self.center_y += dy / self.px_per_nm;
+        let (wx, wy) = self.unrotate(dx / self.px_per_nm, -dy / self.px_per_nm);
+        self.center_x -= wx;
+        self.center_y -= wy;
     }
 
     /// Zooms by `factor`, keeping the world point under `(sx, sy)` fixed.
     pub fn zoom_at(&mut self, sx: f64, sy: f64, factor: f64) {
         let (wx, wy) = self.to_world(sx, sy);
         self.px_per_nm = (self.px_per_nm * factor).clamp(Self::MIN_PX_PER_NM, Self::MAX_PX_PER_NM);
-        self.center_x = wx - (sx - self.width / 2.0) / self.px_per_nm;
-        self.center_y = wy + (sy - self.height / 2.0) / self.px_per_nm;
+        let (dx, dy) = self.unrotate(
+            (sx - self.width / 2.0) / self.px_per_nm,
+            -(sy - self.height / 2.0) / self.px_per_nm,
+        );
+        self.center_x = wx - dx;
+        self.center_y = wy - dy;
+    }
+
+    /// Centres on the middle of two world points and zooms so that both are
+    /// just inside the screen.
+    pub fn fit(&mut self, a: (f64, f64), b: (f64, f64)) {
+        self.center_x = (a.0 + b.0) / 2.0;
+        self.center_y = (a.1 + b.1) / 2.0;
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let rx = (dx * self.rot_cos + dy * self.rot_sin).abs();
+        let ry = (dy * self.rot_cos - dx * self.rot_sin).abs();
+        let scale = (self.width / rx.max(1e-9)).min(self.height / ry.max(1e-9));
+        if scale.is_finite() {
+            self.px_per_nm = scale.clamp(Self::MIN_PX_PER_NM, Self::MAX_PX_PER_NM);
+        }
+    }
+
+    /// Turns a screen-oriented offset back into a world-oriented one.
+    fn unrotate(&self, rx: f64, ry: f64) -> (f64, f64) {
+        (
+            rx * self.rot_cos - ry * self.rot_sin,
+            rx * self.rot_sin + ry * self.rot_cos,
+        )
     }
 }
 
@@ -192,5 +240,40 @@ mod tests {
         assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
         let (sx, sy) = v.to_screen(before.0, before.1);
         assert!((sx - 123.0).abs() < 1e-3 && (sy - 456.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rotation_puts_magnetic_north_up() {
+        let mut v = View::new(800.0, 600.0, 10.0);
+        v.set_rotation_deg(15.5);
+        // A point 10 nm away on true bearing 344.5 is magnetic north of the
+        // centre where the variation is 15.5 west, so it is drawn straight up.
+        let b = 344.5f64.to_radians();
+        let (sx, sy) = v.to_screen(10.0 * b.sin(), 10.0 * b.cos());
+        assert!((sx - 400.0).abs() < 1e-3 && (sy - 200.0).abs() < 1e-3);
+
+        v.pan_px(40.0, -20.0);
+        let before = v.to_world(123.0, 456.0);
+        v.zoom_at(123.0, 456.0, 0.6);
+        let after = v.to_world(123.0, 456.0);
+        assert!((before.0 - after.0).abs() < 1e-9 && (before.1 - after.1).abs() < 1e-9);
+        let (sx, sy) = v.to_screen(before.0, before.1);
+        assert!((sx - 123.0).abs() < 1e-3 && (sy - 456.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fit_shows_both_corners() {
+        for rotation in [0.0, 15.5] {
+            let mut v = View::new(800.0, 600.0, 1.0);
+            v.set_rotation_deg(rotation);
+            let (a, b) = ((-40.0, -10.0), (60.0, 30.0));
+            v.fit(a, b);
+            for p in [a, b] {
+                let (sx, sy) = v.to_screen(p.0, p.1);
+                assert!((-0.5..=800.5).contains(&sx) && (-0.5..=600.5).contains(&sy));
+            }
+            let (cx, cy) = v.to_screen(10.0, 10.0);
+            assert!((cx - 400.0).abs() < 1e-3 && (cy - 300.0).abs() < 1e-3);
+        }
     }
 }

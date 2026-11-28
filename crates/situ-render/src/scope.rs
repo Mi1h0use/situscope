@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use situ_core::asr::{Asr, Element};
+use situ_core::ese::FreeText;
 use situ_core::geo::{LatLon, Projection, View};
 use situ_core::sector::{LineKind, SectorData};
 use situ_core::store::{Track, TrafficStore};
+use situ_core::symbology::Symbology;
 use situ_core::tag::tag_lines;
 use situ_proto::FlightPlanState;
 
@@ -20,7 +23,13 @@ pub struct Style {
     pub boundary: Color,
     pub procedure: Color,
     pub runway: Color,
+    pub region: Color,
     pub fix: Color,
+    pub fix_name: Color,
+    pub navaid: Color,
+    pub navaid_name: Color,
+    pub airport: Color,
+    pub airport_name: Color,
     pub label: Color,
     pub range_ring: Color,
     pub target: Color,
@@ -44,7 +53,13 @@ impl Default for Style {
             boundary: [58, 96, 128],
             procedure: [84, 84, 60],
             runway: [200, 200, 200],
+            region: [48, 52, 56],
             fix: [96, 104, 112],
+            fix_name: [96, 104, 112],
+            navaid: [96, 104, 112],
+            navaid_name: [96, 104, 112],
+            airport: [120, 128, 136],
+            airport_name: [120, 128, 136],
             label: [120, 128, 136],
             range_ring: [40, 44, 48],
             target: [110, 200, 120],
@@ -59,6 +74,59 @@ impl Default for Style {
     }
 }
 
+impl Style {
+    /// Takes the map colours from EuroScope symbology settings. Entries the
+    /// settings do not have keep their current colour.
+    pub fn apply_symbology(&mut self, symbology: &Symbology) {
+        let set = |target: &mut Color, group: &str, item: &str| {
+            if let Some(c) = symbology.color(group, item) {
+                *target = c;
+            }
+        };
+        set(&mut self.geo, "Geo", "line");
+        set(&mut self.boundary, "ARTCC boundary", "line");
+        set(&mut self.procedure, "Sids", "line");
+        set(&mut self.runway, "Runways", "centerline");
+        set(&mut self.fix, "Fixes", "symbol");
+        set(&mut self.fix_name, "Fixes", "name");
+        set(&mut self.navaid, "VORs", "symbol");
+        set(&mut self.navaid_name, "VORs", "name");
+        set(&mut self.airport, "Airports", "symbol");
+        set(&mut self.airport_name, "Airports", "name");
+        set(&mut self.label, "Other", "freetext");
+    }
+}
+
+/// Altitudes outside this band are not shown. 0 means no limit on that side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AltitudeFilter {
+    pub below_ft: i32,
+    pub above_ft: i32,
+}
+
+impl AltitudeFilter {
+    fn hides(&self, track: &Track) -> bool {
+        let Some(target) = &track.target else {
+            return false;
+        };
+        // No reported altitude, or a flight this position is working: the
+        // filter never takes those off the scope.
+        let mine = matches!(
+            track.flight_plan.as_ref().map(|f| f.state),
+            Some(
+                FlightPlanState::Assumed
+                    | FlightPlanState::TransferToMe
+                    | FlightPlanState::TransferFromMe
+            )
+        );
+        if !target.mode_c || mine {
+            return false;
+        }
+        target.altitude_ft < self.below_ft
+            || (self.above_ft > 0 && target.altitude_ft > self.above_ft)
+    }
+}
+
 struct Batch {
     color: Color,
     width: f32,
@@ -70,11 +138,22 @@ struct Point {
     name: String,
     x: f64,
     y: f64,
+    symbol: bool,
+    label: bool,
+}
+
+struct Fill {
+    color: Color,
+    /// Outline in projected nautical miles.
+    points: Vec<(f64, f64)>,
 }
 
 /// Sector data projected once, so a frame only has to scale and translate.
 pub struct PreparedSector {
+    fills: Vec<Fill>,
     batches: Vec<Batch>,
+    /// With a display definition every chosen name is drawn at any zoom.
+    names_always: bool,
     fixes: Vec<Point>,
     navaids: Vec<Point>,
     airports: Vec<Point>,
@@ -82,7 +161,24 @@ pub struct PreparedSector {
 }
 
 impl PreparedSector {
+    /// Everything in the sector file.
     pub fn new(sector: &SectorData, projection: &Projection, style: &Style) -> Self {
+        Self::with_selection(sector, &[], None, projection, style)
+    }
+
+    /// Only what `asr` switches on, plus the free text it picks. Without an
+    /// `asr` everything in the sector file is drawn and free text is left out.
+    pub fn with_selection(
+        sector: &SectorData,
+        free_text: &[FreeText],
+        asr: Option<&Asr>,
+        projection: &Projection,
+        style: &Style,
+    ) -> Self {
+        let shows = |element: Element, name: &str, component: &str| {
+            asr.is_none_or(|a| a.shows(element, name, component))
+        };
+
         // One batch per distinct colour and width keeps draw calls low even
         // for sector files with hundreds of thousands of segments.
         let mut batches: BTreeMap<(u8, Color), Vec<[f64; 4]>> = BTreeMap::new();
@@ -95,28 +191,87 @@ impl PreparedSector {
                 .push([x1, y1, x2, y2]);
         };
         for group in &sector.lines {
-            let (order, default) = match group.kind {
-                LineKind::Geo => (0, style.geo),
-                LineKind::Sid | LineKind::Star => (1, style.procedure),
-                LineKind::Artcc | LineKind::ArtccHigh | LineKind::ArtccLow => (2, style.boundary),
+            let (order, default, element) = match group.kind {
+                LineKind::Geo => (0, style.geo, Element::Geo),
+                LineKind::Sid => (1, style.procedure, Element::Sid),
+                LineKind::Star => (1, style.procedure, Element::Star),
+                LineKind::Artcc => (2, style.boundary, Element::Artcc),
+                LineKind::ArtccHigh => (2, style.boundary, Element::ArtccHigh),
+                LineKind::ArtccLow => (2, style.boundary, Element::ArtccLow),
             };
+            if !shows(element, &group.name, "") {
+                continue;
+            }
             for s in &group.segments {
                 add(order, s.color.unwrap_or(default), s.a, s.b);
             }
         }
         for r in &sector.runways {
-            add(3, style.runway, r.a, r.b);
+            let name = format!("{} {}-{}", r.airport, r.ident_a, r.ident_b);
+            if shows(Element::Runway, &name, "centerline") {
+                add(3, style.runway, r.a, r.b);
+            }
         }
 
-        let point = |name: &str, pos: LatLon| {
+        let fills = sector
+            .regions
+            .iter()
+            .filter(|r| r.points.len() >= 3 && shows(Element::Region, &r.name, "polygon"))
+            .map(|r| Fill {
+                color: r.color.unwrap_or(style.region),
+                points: r.points.iter().map(|p| projection.project(*p)).collect(),
+            })
+            .collect();
+
+        let points = |list: &[situ_core::sector::NamedPoint], element: Element| -> Vec<Point> {
+            list.iter()
+                .filter_map(|p| {
+                    let symbol = shows(element, &p.name, "symbol");
+                    let label = shows(element, &p.name, "name");
+                    (symbol || label).then(|| {
+                        let (x, y) = projection.project(p.pos);
+                        Point {
+                            name: p.name.clone(),
+                            x,
+                            y,
+                            symbol,
+                            label,
+                        }
+                    })
+                })
+                .collect()
+        };
+        let text = |text: &str, pos: LatLon| {
             let (x, y) = projection.project(pos);
             Point {
-                name: name.to_owned(),
+                name: text.to_owned(),
                 x,
                 y,
+                symbol: false,
+                label: true,
             }
         };
+        let mut labels: Vec<(Point, Option<Color>)> = sector
+            .labels
+            .iter()
+            .map(|l| (text(&l.text, l.pos), l.color))
+            .collect();
+        if let Some(asr) = asr {
+            labels.extend(
+                free_text
+                    .iter()
+                    .filter(|t| {
+                        let name = format!("{}\\{}", t.group, t.text);
+                        asr.shows(Element::FreeText, &name, "freetext")
+                    })
+                    .map(|t| (text(&t.text, t.pos), None)),
+            );
+        }
+        let mut navaids = points(&sector.vors, Element::Vor);
+        navaids.extend(points(&sector.ndbs, Element::Ndb));
         Self {
+            fills,
+            names_always: asr.is_some(),
             batches: batches
                 .into_iter()
                 .map(|((order, color), segments)| Batch {
@@ -125,23 +280,10 @@ impl PreparedSector {
                     segments,
                 })
                 .collect(),
-            fixes: sector.fixes.iter().map(|p| point(&p.name, p.pos)).collect(),
-            navaids: sector
-                .vors
-                .iter()
-                .chain(&sector.ndbs)
-                .map(|p| point(&p.name, p.pos))
-                .collect(),
-            airports: sector
-                .airports
-                .iter()
-                .map(|p| point(&p.name, p.pos))
-                .collect(),
-            labels: sector
-                .labels
-                .iter()
-                .map(|l| (point(&l.text, l.pos), l.color))
-                .collect(),
+            fixes: points(&sector.fixes, Element::Fix),
+            navaids,
+            airports: points(&sector.airports, Element::Airport),
+            labels,
         }
     }
 }
@@ -153,6 +295,25 @@ pub fn build(
     projection: &Projection,
     view: &View,
     style: &Style,
+) -> DisplayList {
+    build_filtered(
+        sector,
+        store,
+        projection,
+        view,
+        style,
+        AltitudeFilter::default(),
+    )
+}
+
+/// Like [`build`], leaving out targets the altitude filter hides.
+pub fn build_filtered(
+    sector: Option<&PreparedSector>,
+    store: &TrafficStore,
+    projection: &Projection,
+    view: &View,
+    style: &Style,
+    filter: AltitudeFilter,
 ) -> DisplayList {
     let mut list = DisplayList {
         background: style.background,
@@ -170,6 +331,7 @@ pub fn build(
     // symbol or history trail.
     let visible: Vec<(&Track, f32, f32)> = store
         .tracks()
+        .filter(|track| !filter.hides(track))
         .filter_map(|track| {
             let (x, y) = projection.project(track.position()?);
             let (sx, sy) = view.to_screen(x, y);
@@ -265,6 +427,26 @@ fn draw_sector(
     bounds: &Bounds,
 ) {
     let s = style.scale;
+    for fill in &sector.fills {
+        let points: Vec<[f32; 2]> = fill
+            .points
+            .iter()
+            .map(|&(x, y)| {
+                let (sx, sy) = view.to_screen(x, y);
+                [sx, sy]
+            })
+            .collect();
+        // Skipped when wholly off screen; the rasteriser clips the rest.
+        let on_screen = points.iter().any(|p| bounds.contains(p[0], p[1]))
+            || points.iter().any(|p| p[0] < bounds.x0) && points.iter().any(|p| p[0] > bounds.x1)
+            || points.iter().any(|p| p[1] < bounds.y0) && points.iter().any(|p| p[1] > bounds.y1);
+        if on_screen && points.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+            list.items.push(Item::Fill {
+                points,
+                color: fill.color,
+            });
+        }
+    }
     for batch in &sector.batches {
         let segments: Vec<[f32; 4]> = batch
             .segments
@@ -284,7 +466,7 @@ fn draw_sector(
         }
     }
 
-    let show_names = view.px_per_nm >= style.fix_names_min_px_per_nm;
+    let show_names = sector.names_always || view.px_per_nm >= style.fix_names_min_px_per_nm;
     let label_size = style.label_font_size * s;
     let name = |list: &mut DisplayList, text: &str, x: f32, y: f32, color: Color| {
         list.items.push(Item::Text {
@@ -300,46 +482,56 @@ fn draw_sector(
         for p in &sector.fixes {
             let (x, y) = view.to_screen(p.x, p.y);
             if bounds.contains(x, y) {
-                let r = 3.0 * s;
-                list.items.push(Item::Polygon {
-                    points: vec![[x, y - r], [x + r, y + r * 0.8], [x - r, y + r * 0.8]],
-                    color: style.fix,
-                    width: s,
-                });
-                name(list, &p.name, x, y, style.fix);
+                if p.symbol {
+                    let r = 3.0 * s;
+                    list.items.push(Item::Polygon {
+                        points: vec![[x, y - r], [x + r, y + r * 0.8], [x - r, y + r * 0.8]],
+                        color: style.fix,
+                        width: s,
+                    });
+                }
+                if p.label {
+                    name(list, &p.name, x, y, style.fix_name);
+                }
             }
         }
     }
     for p in &sector.navaids {
         let (x, y) = view.to_screen(p.x, p.y);
         if bounds.contains(x, y) {
-            let r = 3.5 * s;
-            list.items.push(Item::Polygon {
-                points: vec![
-                    [x - r, y - r],
-                    [x + r, y - r],
-                    [x + r, y + r],
-                    [x - r, y + r],
-                ],
-                color: style.fix,
-                width: s,
-            });
-            if show_names {
-                name(list, &p.name, x, y, style.fix);
+            if p.symbol {
+                let r = 3.5 * s;
+                list.items.push(Item::Polygon {
+                    points: vec![
+                        [x - r, y - r],
+                        [x + r, y - r],
+                        [x + r, y + r],
+                        [x - r, y + r],
+                    ],
+                    color: style.navaid,
+                    width: s,
+                });
+            }
+            if show_names && p.label {
+                name(list, &p.name, x, y, style.navaid_name);
             }
         }
     }
     for p in &sector.airports {
         let (x, y) = view.to_screen(p.x, p.y);
         if bounds.contains(x, y) {
-            list.items.push(Item::Circle {
-                cx: x,
-                cy: y,
-                radius: 3.0 * s,
-                color: style.label,
-                stroke: Some(s),
-            });
-            name(list, &p.name, x, y, style.label);
+            if p.symbol {
+                list.items.push(Item::Circle {
+                    cx: x,
+                    cy: y,
+                    radius: 3.0 * s,
+                    color: style.airport,
+                    stroke: Some(s),
+                });
+            }
+            if p.label {
+                name(list, &p.name, x, y, style.airport_name);
+            }
         }
     }
     if show_names {
@@ -546,5 +738,99 @@ mod tests {
         assert_eq!(segments.len(), 1);
         let [_, y1, _, y2] = segments[0];
         assert!(y1.max(y2) <= 664.0 && y1.min(y2) >= -64.0, "{segments:?}");
+    }
+
+    #[test]
+    fn display_definition_selects_what_is_drawn() {
+        let sector = SectorData::parse(
+            "[FIXES]\nAAAAA N045.01.00.000 W073.00.00.000\nBBBBB N045.02.00.000 W073.00.00.000\n\
+             [GEO]\nSHOWN  N045.00.00.000 W073.01.00.000 N045.01.00.000 W073.01.00.000\n\
+             HIDDEN N045.00.00.000 W073.02.00.000 N045.01.00.000 W073.02.00.000\n\
+             [REGIONS]\nREGIONNAME APRON\n255 N045.00.00.000 W073.00.00.000\n\
+             N045.00.30.000 W073.00.00.000\nN045.00.30.000 W073.00.30.000\n\
+             REGIONNAME OTHER\n255 N045.00.00.000 W073.00.00.000\n\
+             N045.00.30.000 W073.00.00.000\nN045.00.30.000 W073.00.30.000\n",
+        );
+        let free_text = [
+            FreeText {
+                group: "gates".into(),
+                text: "11B".into(),
+                pos: CENTER,
+            },
+            FreeText {
+                group: "gates".into(),
+                text: "12".into(),
+                pos: CENTER,
+            },
+        ];
+        let asr = Asr::parse(
+            "Fixes:AAAAA:name\nFixes:BBBBB:symbol\nGeo:SHOWN:\n\
+             Regions:APRON:polygon\nFree Text:gates\\11B:freetext\n",
+        );
+        let projection = Projection::new(CENTER);
+        let style = Style::default();
+        let prepared =
+            PreparedSector::with_selection(&sector, &free_text, Some(&asr), &projection, &style);
+        // Zoomed out far enough that names would be hidden without a definition.
+        let view = View::new(800.0, 600.0, 1.0);
+        let list = build(
+            Some(&prepared),
+            &TrafficStore::new(),
+            &projection,
+            &view,
+            &style,
+        );
+        let fills = list
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Fill { .. }))
+            .count();
+        let segments: usize = list
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Lines { segments, .. } => segments.len(),
+                _ => 0,
+            })
+            .sum();
+        // One fix symbol: the triangle for BBBBB.
+        let symbols = list
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Polygon { .. }))
+            .count();
+        assert_eq!((fills, segments, symbols), (1, 1, 1));
+        assert_eq!(list.texts().collect::<Vec<_>>(), ["AAAAA", "11B"]);
+    }
+
+    #[test]
+    fn altitude_filter_spares_assumed_flights() {
+        let mut store = store_with(&[("LOW", 45.0, -73.0), ("MINE", 45.1, -73.0)]);
+        store.apply(
+            ServerMessage::FlightPlan(FlightPlan {
+                callsign: "MINE".into(),
+                state: FlightPlanState::Assumed,
+                ..Default::default()
+            }),
+            0.0,
+        );
+        let view = View::new(800.0, 600.0, 10.0);
+        let filter = AltitudeFilter {
+            below_ft: 15000,
+            above_ft: 0,
+        };
+        let list = build_filtered(
+            None,
+            &store,
+            &Projection::new(CENTER),
+            &view,
+            &Style::default(),
+            filter,
+        );
+        let texts: Vec<_> = list.texts().collect();
+        assert!(
+            texts.contains(&"MINE") && !texts.contains(&"LOW"),
+            "{texts:?}"
+        );
     }
 }

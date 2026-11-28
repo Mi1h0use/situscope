@@ -18,6 +18,8 @@ pub enum Item {
         color: Color,
         stroke: Option<f32>,
     },
+    /// A filled polygon through `points`.
+    Fill { points: Vec<[f32; 2]>, color: Color },
     /// A closed outline through `points`.
     Polygon {
         points: Vec<[f32; 2]>,

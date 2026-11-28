@@ -1,13 +1,14 @@
 //! Reader for EuroScope / VRC sector files (`.sct`).
 //!
-//! Only what the scope draws is kept: named points, runways, labels and the
-//! line sections. Files in the wild are loosely formatted, so the parser is
+//! Only what the scope draws is kept: named points, runways, labels, the
+//! line sections and filled regions. Files in the wild are loosely formatted, so the parser is
 //! forgiving: a line it cannot understand is counted and skipped, never fatal.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::geo::LatLon;
+use crate::text::decode;
 
 pub type Rgb = [u8; 3];
 
@@ -23,6 +24,17 @@ pub struct Runway {
     pub ident_b: String,
     pub a: LatLon,
     pub b: LatLon,
+    /// Airport the runway belongs to; empty when the file does not say.
+    pub airport: String,
+}
+
+/// A filled polygon, e.g. an apron or a taxiway surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    /// Several polygons usually share one name, such as `CYUL GND`.
+    pub name: String,
+    pub color: Option<Rgb>,
+    pub points: Vec<LatLon>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +80,7 @@ pub struct SectorData {
     pub airports: Vec<NamedPoint>,
     pub runways: Vec<Runway>,
     pub lines: Vec<LineGroup>,
+    pub regions: Vec<Region>,
     pub labels: Vec<Label>,
     /// Number of lines that could not be interpreted.
     pub skipped_lines: usize,
@@ -83,15 +96,14 @@ enum Section {
     Airport,
     Runway,
     Lines(LineKind),
+    Regions,
     Labels,
     Ignored,
 }
 
 impl SectorData {
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        // Sector files are usually Windows-1252; everything we parse is ASCII.
-        let bytes = std::fs::read(path)?;
-        Ok(Self::parse(&String::from_utf8_lossy(&bytes)))
+        Ok(Self::parse(&decode(&std::fs::read(path)?)))
     }
 
     pub fn parse(text: &str) -> Self {
@@ -101,6 +113,7 @@ impl SectorData {
         let mut section = Section::None;
         let mut info_line = 0;
         let mut info_lat = None;
+        let mut region_name = String::new();
 
         for raw in text.lines() {
             let line = raw.split(';').next().unwrap_or("").trim();
@@ -132,6 +145,7 @@ impl SectorData {
                     "[SID]" => Section::Lines(LineKind::Sid),
                     "[STAR]" => Section::Lines(LineKind::Star),
                     "[GEO]" => Section::Lines(LineKind::Geo),
+                    "[REGIONS]" => Section::Regions,
                     "[LABELS]" => Section::Labels,
                     _ => Section::Ignored,
                 };
@@ -204,6 +218,7 @@ impl SectorData {
                                     ident_b: tokens[1].to_owned(),
                                     a,
                                     b,
+                                    airport: tokens.get(8).copied().unwrap_or("").to_owned(),
                                 });
                                 true
                             }
@@ -215,6 +230,14 @@ impl SectorData {
                 }
                 Section::Lines(kind) => {
                     parse_segment_line(&tokens, kind, &points, &colors, &mut out)
+                }
+                Section::Regions => {
+                    if tokens[0].eq_ignore_ascii_case("REGIONNAME") {
+                        region_name = tokens[1..].join(" ");
+                        true
+                    } else {
+                        parse_region_line(&tokens, &region_name, &colors, &mut out)
+                    }
                 }
                 Section::Labels => parse_label(line, &colors, &mut out),
             };
@@ -269,6 +292,19 @@ fn parse_segment_line(
             .or_else(|| parse_color_value(c));
         (n - 5, seg, color)
     } else {
+        // A point that cannot be resolved. The segment is lost, but a line
+        // that names a group must still start it, or what follows would be
+        // filed under the previous group.
+        let has_color = colors.contains_key(&tokens[n - 1].to_ascii_lowercase())
+            || parse_color_value(tokens[n - 1]).is_some();
+        let name_len = n.saturating_sub(if has_color { 5 } else { 4 });
+        if name_len > 0 {
+            out.lines.push(LineGroup {
+                kind,
+                name: tokens[..name_len].join(" "),
+                segments: Vec::new(),
+            });
+        }
         return false;
     };
 
@@ -291,6 +327,39 @@ fn parse_segment_line(
             .push(Segment { a, b, color });
     }
     true
+}
+
+/// `COLOR LAT LON` starts a polygon, `LAT LON` adds a vertex to it.
+fn parse_region_line(
+    tokens: &[&str],
+    name: &str,
+    colors: &HashMap<String, Rgb>,
+    out: &mut SectorData,
+) -> bool {
+    match tokens {
+        [lat, lon] => match (parse_point(lat, lon), out.regions.last_mut()) {
+            (Some(p), Some(region)) => {
+                region.points.push(p);
+                true
+            }
+            _ => false,
+        },
+        [color, lat, lon] => match parse_point(lat, lon) {
+            Some(p) => {
+                out.regions.push(Region {
+                    name: name.to_owned(),
+                    color: colors
+                        .get(&color.to_ascii_lowercase())
+                        .copied()
+                        .or_else(|| parse_color_value(color)),
+                    points: vec![p],
+                });
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
 }
 
 /// `"TEXT" LAT LON COLOR`
@@ -408,17 +477,31 @@ N000.00.00.000 E000.00.00.000 N000.00.00.000 E000.00.00.000
 N045.10.00.000 W073.10.00.000 N045.20.00.000 W073.20.00.000 Coast
 [LABELS]
 \"TWR A\" N045.00.00.000 W073.00.00.000 red
+[RUNWAY]
+06L 24R 058 238 N045.00.00.000 W073.00.00.000 N045.01.00.000 W073.01.00.000 CYAA
+[STAR]
+LOST HEADER          NOWHERE NOWHERE BBBBB BBBBB red
+                     AAA AAA BBBBB BBBBB red
 [REGIONS]
-whatever goes here is ignored
+REGIONNAME CYAA GND
+red                  N045.00.00.000 W073.00.00.000
+                     N045.01.00.000 W073.00.00.000
+                     N045.01.00.000 W073.01.00.000
+Coast N046.00.00.000 W073.00.00.000
+ N046.01.00.000 W073.00.00.000
+ N046.01.00.000 W073.01.00.000
+[HIGH AIRWAY]
+J1 N045.00.00.000 W073.00.00.000 N046.00.00.000 W073.00.00.000
 ";
         let s = SectorData::parse(text);
         assert_eq!(s.name, "Test Sector");
         assert_eq!(s.center, Some(LatLon::new(45.0, -73.0)));
         assert_eq!(s.vors.len(), 1);
         assert_eq!(s.fixes.len(), 1);
-        assert_eq!(s.skipped_lines, 1);
+        // The broken fix line and the segment to an unknown fix.
+        assert_eq!(s.skipped_lines, 2);
 
-        assert_eq!(s.lines.len(), 3);
+        assert_eq!(s.lines.len(), 4);
         assert_eq!(s.lines[0].name, "TEST BOUNDARY ONE");
         assert_eq!(s.lines[0].kind, LineKind::ArtccHigh);
         assert_eq!(s.lines[0].segments.len(), 2);
@@ -432,6 +515,18 @@ whatever goes here is ignored
         assert_eq!(s.lines[2].segments[0].color, Some([128, 128, 128]));
 
         assert_eq!(s.labels[0].text, "TWR A");
-        assert_eq!(s.segment_count(), 4);
+        assert_eq!(s.segment_count(), 5);
+
+        assert_eq!(s.runways[0].airport, "CYAA");
+        // The group is kept even though its first segment could not be read.
+        assert_eq!(s.lines[3].name, "LOST HEADER");
+        assert_eq!(s.lines[3].segments.len(), 1);
+
+        assert_eq!(s.regions.len(), 2);
+        assert_eq!(s.regions[0].name, "CYAA GND");
+        assert_eq!(s.regions[0].color, Some([255, 0, 0]));
+        assert_eq!(s.regions[0].points.len(), 3);
+        assert_eq!(s.regions[1].name, "CYAA GND");
+        assert_eq!(s.regions[1].color, Some([128, 128, 128]));
     }
 }

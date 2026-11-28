@@ -85,6 +85,26 @@ impl Rasterizer {
                         ),
                     }
                 }
+                Item::Fill { points, color } => {
+                    let mut pb = PathBuilder::new();
+                    for (i, [x, y]) in points.iter().enumerate() {
+                        if i == 0 {
+                            pb.move_to(*x, *y);
+                        } else {
+                            pb.line_to(*x, *y);
+                        }
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        pixmap.fill_path(
+                            &path,
+                            &paint(*color),
+                            FillRule::EvenOdd,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
                 Item::Polygon {
                     points,
                     color,
