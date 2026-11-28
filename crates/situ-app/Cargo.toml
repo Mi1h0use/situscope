@@ -18,3 +18,4 @@ slint = "1.19"
 
 [build-dependencies]
 slint-build = "1.19"
+winresource = "0.1"

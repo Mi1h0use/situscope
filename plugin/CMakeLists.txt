@@ -60,9 +60,14 @@ elseif(NOT _sdk_ok)
   message(WARNING "EuroScope SDK not found in ${EUROSCOPE_SDK_DIR}: the plugin DLL is "
                   "skipped.")
 else()
+  # Version information for the DLL's Properties, filled in from PROJECT_VERSION.
+  enable_language(RC)
+  configure_file(src/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
+
   add_library(SituscopeBridge SHARED
     src/bridge_plugin.cpp
     src/bridge_plugin.h
+    "${CMAKE_CURRENT_BINARY_DIR}/version.rc"
   )
   target_include_directories(SituscopeBridge PRIVATE "${EUROSCOPE_SDK_DIR}")
   target_link_libraries(SituscopeBridge PRIVATE

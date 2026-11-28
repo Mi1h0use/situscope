@@ -17,4 +17,5 @@ CMakeUserPresets.json
 # Local recordings and screenshots
 *.rec.ndjson
 /local/
+/private/
 .DS_Store

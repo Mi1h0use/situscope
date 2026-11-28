@@ -1,0 +1,34 @@
+// Version information shown in the DLL's Properties on Windows. CMake fills
+// in the numbers from the project version; see CMakeLists.txt.
+#include <winver.h>
+
+// When there is an icon: 1 ICON "situscope.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION  @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_DLL
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "Situscope contributors"
+      VALUE "FileDescription",  "Situscope bridge plugin for EuroScope"
+      VALUE "FileVersion",      "@PROJECT_VERSION@"
+      VALUE "InternalName",     "SituscopeBridge"
+      VALUE "LegalCopyright",   "github.com/Mi1h0use/situscope"
+      VALUE "OriginalFilename", "SituscopeBridge.dll"
+      VALUE "ProductName",      "Situscope"
+      VALUE "ProductVersion",   "@PROJECT_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
