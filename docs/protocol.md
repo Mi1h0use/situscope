@@ -33,20 +33,26 @@ whatever it knew before.
 ## Bridge to display
 
 ```json
-{"type":"hello","protocol":1,"source":"euroscope-bridge","version":"0.1.0","callsign":"MTL_CTR"}
+{"type":"hello","protocol":1,"source":"euroscope-bridge","version":"0.1.0","callsign":"MTL_CTR",
+ "transition_altitude_ft":18000}
 ```
 
 `callsign` is the position EuroScope is logged in as; omitted when offline.
+`transition_altitude_ft` is the one set in EuroScope; omitted when unknown.
+When either changes, the bridge sends a new `hello` followed by everything it
+knows and `synced`, exactly as for a new connection.
 
 ```json
 {"type":"target","callsign":"ACA123","lat":45.470556,"lon":-73.740833,"altitude_ft":35012,
- "ground_speed_kt":447,"track_deg":271.5,"vertical_speed_fpm":-1200,"squawk":"2301","mode_c":true}
+ "flight_level_ft":34870,"ground_speed_kt":447,"track_deg":271.5,"vertical_speed_fpm":-1200,"squawk":"2301","mode_c":true}
 ```
 
 A position report. Sent on every position update, even when nothing changed,
 so the display can tell a parked aircraft from one that has gone. The display
-drops a target that has not reported for 60 seconds. `mode_c` is false when no
-altitude is being reported. `altitude_ft` is pressure altitude.
+drops a target that has not reported for 60 seconds, and so does the bridge.
+`mode_c` is false when no altitude is being reported. `altitude_ft` is
+corrected for local pressure; `flight_level_ft` is the same height at standard
+pressure, and is what a display shows above the transition altitude.
 
 ```json
 {"type":"flight_plan","callsign":"ACA123","aircraft_type":"B38M","wake":"M","rules":"I",
@@ -71,10 +77,12 @@ An online controller. `facility`: 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP/DEP,
 
 ```json
 {"type":"remove","kind":"aircraft","callsign":"ACA123"}
+{"type":"remove","kind":"target","callsign":"ACA123"}
 {"type":"remove","kind":"controller","callsign":"MTL_CTR"}
 ```
 
 `aircraft` removes both the target and the flight plan of that callsign.
+`target` removes only the position, for an aircraft that stopped reporting.
 
 ```json
 {"type":"synced"}

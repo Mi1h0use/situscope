@@ -19,6 +19,7 @@ inline std::vector<Sample> sampleMessages() {
     target.lat = 45.470556;
     target.lon = -73.740833;
     target.altitudeFt = 35012;
+    target.flightLevelFt = 34870;
     target.groundSpeedKt = 447;
     target.trackDeg = 271.46;
     target.verticalSpeedFpm = -1200;
@@ -58,12 +59,13 @@ inline std::vector<Sample> sampleMessages() {
     controller.name = "Ren\xE9 L\xE9vesque";
 
     return {
-        {"", helloLine("euroscope-bridge", "0.1.0", "MTL_CTR")},
+        {"", helloLine("euroscope-bridge", "0.1.0", "MTL_CTR", 18000)},
         {"c:MTL_CTR", toLine(controller)},
         {"a:ACA123:f", toLine(plan)},
         {"a:ACA123:t", toLine(target)},
         {"a:CFABC:f", toLine(minimal)},
         {"a:CFABC:t", toLine(primaryOnly)},
+        {"", removeTargetLine("ACA123")},
         {"", removeAircraftLine("CFABC")},
         {"", removeControllerLine("MTL_CTR")},
         {"", errorLine("invalid token")},

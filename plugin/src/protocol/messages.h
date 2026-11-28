@@ -16,7 +16,8 @@ struct Target {
     std::string callsign;
     double lat = 0.0;
     double lon = 0.0;
-    int altitudeFt = 0;
+    int altitudeFt = 0;     // corrected for local pressure
+    int flightLevelFt = 0;  // at standard pressure
     int groundSpeedKt = 0;
     double trackDeg = 0.0;
     int verticalSpeedFpm = 0;
@@ -55,11 +56,12 @@ struct Controller {
 // Input strings are taken as Windows-1252 / Latin-1, which is what EuroScope
 // hands out, and are emitted as valid UTF-8 JSON.
 std::string helloLine(const std::string& source, const std::string& version,
-                      const std::string& callsign);
+                      const std::string& callsign, int transitionAltitudeFt = 0);
 std::string toLine(const Target& target);
 std::string toLine(const FlightPlan& flightPlan);
 std::string toLine(const Controller& controller);
 std::string removeAircraftLine(const std::string& callsign);
+std::string removeTargetLine(const std::string& callsign);
 std::string removeControllerLine(const std::string& callsign);
 std::string syncedLine();
 std::string errorLine(const std::string& message);

@@ -64,6 +64,9 @@ impl Broadcaster {
                     shared.cache.remove(&format!("a:{}:t", r.callsign));
                     shared.cache.remove(&format!("a:{}:f", r.callsign));
                 }
+                EntityKind::Target => {
+                    shared.cache.remove(&format!("a:{}:t", r.callsign));
+                }
                 EntityKind::Controller => {
                     shared.cache.remove(&format!("c:{}", r.callsign));
                 }

@@ -148,7 +148,9 @@ void Server::stop() {
 
 void Server::setHello(const std::string& line) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (hello_ == line) return;
     hello_ = line;
+    resync_ = true;
 }
 
 void Server::publish(const std::string& key, const std::string& line, bool dedupe) {
@@ -256,10 +258,13 @@ void Server::run() {
         // in the queue, so those displays must not get the queue as well.
         std::vector<std::string> queue;
         std::string dump;
+        bool resync = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             queue.swap(pending_);
-            if (!newlyGreeted.empty()) {
+            resync = resync_;
+            resync_ = false;
+            if (!newlyGreeted.empty() || resync) {
                 dump = hello_ + "\n";
                 for (auto& entry : cache_) {
                     dump += entry.second;
@@ -270,9 +275,13 @@ void Server::run() {
         }
         for (auto& c : clients) {
             if (!c->greeted || c->closeAfterFlush) continue;
-            for (auto& line : queue) {
-                c->output += line;
-                c->output += '\n';
+            if (resync) {
+                c->output += dump;
+            } else {
+                for (auto& line : queue) {
+                    c->output += line;
+                    c->output += '\n';
+                }
             }
             if (c->output.size() > kMaxOutputBuffer) {
                 c->output.clear();

@@ -208,13 +208,14 @@ private:
 }  // namespace
 
 std::string helloLine(const std::string& source, const std::string& version,
-                      const std::string& callsign) {
-    return Object("hello")
-        .integer("protocol", kProtocolVersion)
+                      const std::string& callsign, int transitionAltitudeFt) {
+    Object hello("hello");
+    hello.integer("protocol", kProtocolVersion)
         .str("source", source)
         .str("version", version)
-        .optStr("callsign", callsign)
-        .done();
+        .optStr("callsign", callsign);
+    if (transitionAltitudeFt > 0) hello.integer("transition_altitude_ft", transitionAltitudeFt);
+    return hello.done();
 }
 
 std::string toLine(const Target& t) {
@@ -223,6 +224,7 @@ std::string toLine(const Target& t) {
         .number("lat", t.lat, 6)
         .number("lon", t.lon, 6)
         .integer("altitude_ft", t.altitudeFt)
+        .integer("flight_level_ft", t.flightLevelFt)
         .integer("ground_speed_kt", t.groundSpeedKt)
         .number("track_deg", t.trackDeg, 1)
         .integer("vertical_speed_fpm", t.verticalSpeedFpm)
@@ -262,6 +264,10 @@ std::string toLine(const Controller& c) {
 
 std::string removeAircraftLine(const std::string& callsign) {
     return Object("remove").str("kind", "aircraft").str("callsign", callsign).done();
+}
+
+std::string removeTargetLine(const std::string& callsign) {
+    return Object("remove").str("kind", "target").str("callsign", callsign).done();
 }
 
 std::string removeControllerLine(const std::string& callsign) {

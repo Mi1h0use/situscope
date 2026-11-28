@@ -74,6 +74,7 @@ impl TrafficStore {
             ServerMessage::Remove(r) => {
                 return match r.kind {
                     EntityKind::Aircraft => self.tracks.remove(&r.callsign).is_some(),
+                    EntityKind::Target => self.drop_target(&r.callsign),
                     EntityKind::Controller => self.controllers.remove(&r.callsign).is_some(),
                 };
             }
@@ -130,6 +131,26 @@ impl TrafficStore {
 
     pub fn is_synced(&self) -> bool {
         self.synced
+    }
+
+    /// At or below this altitude tags show altitudes, above it flight levels.
+    /// 0 when the source did not say.
+    pub fn transition_altitude_ft(&self) -> i32 {
+        self.source.as_ref().map_or(0, |s| s.transition_altitude_ft)
+    }
+
+    fn drop_target(&mut self, callsign: &str) -> bool {
+        let Some(track) = self.tracks.get_mut(callsign) else {
+            return false;
+        };
+        if track.target.take().is_none() {
+            return false;
+        }
+        track.history.clear();
+        if track.flight_plan.is_none() {
+            self.tracks.remove(callsign);
+        }
+        true
     }
 
     fn track_mut(&mut self, callsign: &str) -> &mut Track {
@@ -197,6 +218,36 @@ mod tests {
             71.0
         ));
         assert_eq!(s.tracks().count(), 0);
+
+        // Losing only the position keeps a track that has a flight plan.
+        for cs in ["D", "E"] {
+            s.apply(target(cs, 45.0), 71.0);
+        }
+        s.apply(
+            ServerMessage::FlightPlan(FlightPlan {
+                callsign: "D".into(),
+                ..Default::default()
+            }),
+            71.0,
+        );
+        for cs in ["D", "E"] {
+            assert!(s.apply(
+                ServerMessage::Remove(Remove {
+                    kind: EntityKind::Target,
+                    callsign: cs.into()
+                }),
+                71.5
+            ));
+        }
+        assert!(s.track("D").is_some_and(|t| t.target.is_none()));
+        assert!(s.track("E").is_none());
+        s.apply(
+            ServerMessage::Remove(Remove {
+                kind: EntityKind::Aircraft,
+                callsign: "D".into(),
+            }),
+            71.5,
+        );
 
         s.apply(target("C", 45.0), 72.0);
         s.apply(ServerMessage::Synced, 72.0);

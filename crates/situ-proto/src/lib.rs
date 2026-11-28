@@ -52,6 +52,14 @@ pub struct ServerHello {
     /// Callsign of the controller position the source is logged in as.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub callsign: String,
+    /// At or below this, altitudes are shown; above it, flight levels.
+    /// 0 when the source does not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transition_altitude_ft: i32,
+}
+
+fn is_zero(n: &i32) -> bool {
+    *n == 0
 }
 
 /// A surveillance position report for one aircraft.
@@ -60,9 +68,12 @@ pub struct Target {
     pub callsign: String,
     pub lat: f64,
     pub lon: f64,
-    /// Pressure altitude in feet.
+    /// Altitude in feet, corrected for local pressure.
     #[serde(default)]
     pub altitude_ft: i32,
+    /// Altitude in feet at standard pressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight_level_ft: Option<i32>,
     #[serde(default)]
     pub ground_speed_kt: i32,
     /// True track over the ground, degrees.
@@ -89,6 +100,7 @@ impl Default for Target {
             lat: 0.0,
             lon: 0.0,
             altitude_ft: 0,
+            flight_level_ft: None,
             ground_speed_kt: 0,
             track_deg: 0.0,
             vertical_speed_fpm: 0,
@@ -167,6 +179,8 @@ pub struct Controller {
 pub enum EntityKind {
     /// The aircraft is gone: drops both its target and its flight plan.
     Aircraft,
+    /// Only the position is gone; the flight plan stays.
+    Target,
     Controller,
 }
 
@@ -242,12 +256,14 @@ mod tests {
             source: "sim".into(),
             version: "0.1.0".into(),
             callsign: "MTL_CTR".into(),
+            transition_altitude_ft: 18000,
         }));
         roundtrip(ServerMessage::Target(Target {
             callsign: "ACA123".into(),
             lat: 45.47,
             lon: -73.74,
             altitude_ft: 35000,
+            flight_level_ft: Some(34900),
             ground_speed_kt: 450,
             track_deg: 271.5,
             vertical_speed_fpm: -800,

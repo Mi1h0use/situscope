@@ -12,6 +12,8 @@
 #include <winsock2.h>
 #include <windows.h>
 
+#include <chrono>
+#include <map>
 #include <string>
 
 #include "EuroScopePlugIn.h"
@@ -43,9 +45,13 @@ private:
     void publishFlightPlan(EuroScopePlugIn::CFlightPlan& flightPlan);
     void publishController(EuroScopePlugIn::CController& controller);
     void sweep();
+    std::string currentHello();
 
     Server server_;
     std::string myCallsign_;
+    int transitionAltitude_ = 0;
+    // When each target last reported, by callsign.
+    std::map<std::string, std::chrono::steady_clock::time_point> targetSeen_;
     std::string bindAddress_;
     bool listening_ = false;
 };

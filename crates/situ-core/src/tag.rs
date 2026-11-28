@@ -7,14 +7,21 @@ const TREND_THRESHOLD_FPM: i32 = 300;
 
 /// Lines of the basic tag: callsign, altitude with trend, speed and type.
 /// Returns nothing for a track without a position.
-pub fn tag_lines(track: &Track) -> Vec<String> {
+///
+/// Above `transition_altitude_ft` the flight level is shown instead of the
+/// altitude; 0 means the transition altitude is not known.
+pub fn tag_lines(track: &Track, transition_altitude_ft: i32) -> Vec<String> {
     let Some(target) = &track.target else {
         return Vec::new();
     };
     let fp = track.flight_plan.as_ref();
 
+    let level = match target.flight_level_ft {
+        Some(fl) if transition_altitude_ft > 0 && target.altitude_ft > transition_altitude_ft => fl,
+        _ => target.altitude_ft,
+    };
     let mut altitude = if target.mode_c {
-        format!("{:03}", hundreds(target.altitude_ft))
+        format!("{:03}", hundreds(level))
     } else {
         "---".to_owned()
     };
@@ -26,7 +33,7 @@ pub fn tag_lines(track: &Track) -> Vec<String> {
         }
     }
     if let Some(cleared) = fp.map(|f| f.cleared_altitude_ft).filter(|&c| c > 0) {
-        if !target.mode_c || hundreds(cleared) != hundreds(target.altitude_ft) {
+        if !target.mode_c || hundreds(cleared) != hundreds(level) {
             if !altitude.ends_with(['↑', '↓']) {
                 altitude.push(' ');
             }
@@ -78,20 +85,20 @@ mod tests {
     #[test]
     fn formats() {
         assert_eq!(
-            tag_lines(&track(35000, 0, 0)),
+            tag_lines(&track(35000, 0, 0), 0),
             ["ACA123", "350", "447 B38M"]
         );
-        assert_eq!(tag_lines(&track(28240, -1500, 24000))[1], "282↓240");
-        assert_eq!(tag_lines(&track(5960, 1800, 0))[1], "060↑");
+        assert_eq!(tag_lines(&track(28240, -1500, 24000), 0)[1], "282↓240");
+        assert_eq!(tag_lines(&track(5960, 1800, 0), 0)[1], "060↑");
         // Level at the cleared altitude: nothing more to say.
-        assert_eq!(tag_lines(&track(24020, 100, 24000))[1], "240");
-        assert_eq!(tag_lines(&track(10000, 0, 15000))[1], "100 150");
+        assert_eq!(tag_lines(&track(24020, 100, 24000), 0)[1], "240");
+        assert_eq!(tag_lines(&track(10000, 0, 15000), 0)[1], "100 150");
 
         let mut t = track(10000, 900, 0);
         t.target.as_mut().unwrap().mode_c = false;
         t.flight_plan = None;
-        assert_eq!(tag_lines(&t), ["ACA123", "---", "447"]);
+        assert_eq!(tag_lines(&t, 0), ["ACA123", "---", "447"]);
         t.target = None;
-        assert!(tag_lines(&t).is_empty());
+        assert!(tag_lines(&t, 0).is_empty());
     }
 }

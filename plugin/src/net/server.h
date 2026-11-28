@@ -37,7 +37,8 @@ public:
     unsigned short port() const { return port_; }
     std::size_t clientCount() const { return clientCount_.load(); }
 
-    // Replaces the greeting sent to displays that connect from now on.
+    // Replaces the greeting. Connected displays get the new one followed by
+    // a full state dump, as if they had just connected.
     void setHello(const std::string& line);
 
     // Sends `line` to every display and remembers it under `key` for displays
@@ -63,6 +64,7 @@ private:
     std::map<std::string, std::string> cache_;  // guarded by mutex_
     std::vector<std::string> pending_;          // guarded by mutex_
     std::string hello_;                         // guarded by mutex_
+    bool resync_ = false;                       // guarded by mutex_
 };
 
 }  // namespace situ

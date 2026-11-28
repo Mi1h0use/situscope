@@ -21,7 +21,7 @@ fn parses_messages_written_by_the_bridge() {
         .lines()
         .map(|l| decode_server(l).unwrap_or_else(|e| panic!("{l}: {e}")))
         .collect();
-    assert_eq!(msgs.len(), 10);
+    assert_eq!(msgs.len(), 11);
     assert!(
         !msgs.contains(&ServerMessage::Unknown),
         "every sample must be understood"
@@ -32,6 +32,7 @@ fn parses_messages_written_by_the_bridge() {
     };
     assert_eq!(hello.protocol, PROTOCOL_VERSION);
     assert_eq!(hello.callsign, "MTL_CTR");
+    assert_eq!(hello.transition_altitude_ft, 18000);
 
     let ServerMessage::Controller(c) = &msgs[1] else {
         panic!("{:?}", msgs[1])
@@ -54,6 +55,7 @@ fn parses_messages_written_by_the_bridge() {
     };
     assert_eq!((t.lat, t.lon), (45.470556, -73.740833));
     assert_eq!(t.altitude_ft, 35012);
+    assert_eq!(t.flight_level_ft, Some(34870));
     assert_eq!(t.vertical_speed_fpm, -1200);
     assert_eq!(t.track_deg, 271.5);
     assert!(t.mode_c);
@@ -69,9 +71,17 @@ fn parses_messages_written_by_the_bridge() {
     };
     assert_eq!(
         (r.kind, r.callsign.as_str()),
+        (EntityKind::Target, "ACA123")
+    );
+
+    let ServerMessage::Remove(r) = &msgs[7] else {
+        panic!("{:?}", msgs[7])
+    };
+    assert_eq!(
+        (r.kind, r.callsign.as_str()),
         (EntityKind::Aircraft, "CFABC")
     );
-    assert_eq!(msgs[9], ServerMessage::Synced);
+    assert_eq!(msgs[10], ServerMessage::Synced);
 }
 
 struct Bridge {

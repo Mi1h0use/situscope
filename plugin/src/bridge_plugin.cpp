@@ -1,5 +1,6 @@
 #include "bridge_plugin.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -18,6 +19,9 @@ const char* const kPluginName = "Situscope Bridge";
 const char* const kSettingPort = "SituscopePort";
 const char* const kSettingBind = "SituscopeBind";
 const char* const kSettingToken = "SituscopeToken";
+
+// A target that has not reported for this long is taken off the display.
+const std::chrono::seconds kTargetTimeout{60};
 
 std::string text(const char* s) { return s ? std::string(s) : std::string(); }
 
@@ -78,7 +82,7 @@ void BridgePlugin::startServer() {
     int port = std::atoi(setting(kSettingPort, std::to_string(kDefaultPort)).c_str());
     config.port = (port > 0 && port < 65536) ? static_cast<unsigned short>(port) : kDefaultPort;
     config.token = setting(kSettingToken, "");
-    config.helloLine = helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_);
+    config.helloLine = currentHello();
 
     // Anything but loopback exposes traffic data to the network, so it is
     // only allowed together with a token.
@@ -93,10 +97,21 @@ void BridgePlugin::startServer() {
     listening_ = server_.start(config, error);
     if (listening_) {
         say("Listening on " + config.bindAddress + ":" + std::to_string(server_.port()));
+        // Position updates only arrive as aircraft report, so pick up the
+        // targets EuroScope already has.
+        targetSeen_.clear();
+        for (CRadarTarget rt = RadarTargetSelectFirst(); rt.IsValid();
+             rt = RadarTargetSelectNext(rt)) {
+            publishTarget(rt);
+        }
         sweep();
     } else {
         say("Not running: " + error);
     }
+}
+
+std::string BridgePlugin::currentHello() {
+    return helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_, transitionAltitude_);
 }
 
 void BridgePlugin::publishTarget(CRadarTarget& rt) {
@@ -109,7 +124,9 @@ void BridgePlugin::publishTarget(CRadarTarget& rt) {
     CPosition where = pos.GetPosition();
     t.lat = where.m_Latitude;
     t.lon = where.m_Longitude;
+    // Despite its name this one is corrected for local pressure.
     t.altitudeFt = pos.GetPressureAltitude();
+    t.flightLevelFt = pos.GetFlightLevel();
     t.groundSpeedKt = pos.GetReportedGS();
     t.trackDeg = rt.GetTrackHeading();
     t.verticalSpeedFpm = rt.GetVerticalSpeed();
@@ -117,6 +134,7 @@ void BridgePlugin::publishTarget(CRadarTarget& rt) {
     t.modeC = pos.GetTransponderC();
     // Never deduplicated: a repeated report still proves the target is alive.
     server_.publish(targetKey(t.callsign), toLine(t), false);
+    targetSeen_[t.callsign] = std::chrono::steady_clock::now();
 }
 
 void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
@@ -171,12 +189,21 @@ void BridgePlugin::sweep() {
         publishController(c);
     }
 
-    CController me = ControllerMyself();
-    std::string callsign = me.IsValid() ? text(me.GetCallsign()) : std::string();
-    if (callsign != myCallsign_) {
-        myCallsign_ = callsign;
-        server_.setHello(helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_));
+    // EuroScope does not always say when a target is gone.
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = targetSeen_.begin(); it != targetSeen_.end();) {
+        if (now - it->second > kTargetTimeout) {
+            server_.remove(targetKey(it->first), removeTargetLine(it->first));
+            it = targetSeen_.erase(it);
+        } else {
+            ++it;
+        }
     }
+
+    CController me = ControllerMyself();
+    myCallsign_ = me.IsValid() ? text(me.GetCallsign()) : std::string();
+    transitionAltitude_ = GetTransitionAltitude();
+    server_.setHello(currentHello());
 }
 
 void BridgePlugin::OnRadarTargetPositionUpdate(CRadarTarget radarTarget) {
@@ -201,7 +228,9 @@ void BridgePlugin::OnFlightPlanDisconnect(CFlightPlan flightPlan) {
     SITU_GUARD_BEGIN
     if (!listening_ || !flightPlan.IsValid()) return;
     std::string callsign = text(flightPlan.GetCallsign());
-    if (!callsign.empty()) server_.remove(aircraftPrefix(callsign), removeAircraftLine(callsign));
+    if (callsign.empty()) return;
+    targetSeen_.erase(callsign);
+    server_.remove(aircraftPrefix(callsign), removeAircraftLine(callsign));
     SITU_GUARD_END
 }
 

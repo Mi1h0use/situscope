@@ -220,7 +220,7 @@ pub fn build(
 
     let line_height = (style.font_size * 1.2 * s).round();
     for &(track, sx, sy) in &visible {
-        let lines = tag_lines(track);
+        let lines = tag_lines(track, store.transition_altitude_ft());
         if lines.is_empty() {
             continue;
         }

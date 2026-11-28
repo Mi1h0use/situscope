@@ -168,6 +168,7 @@ impl Generator {
             source: "sim".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             callsign: "MTL_CTR".into(),
+            transition_altitude_ft: 18000,
         })
     }
 
@@ -255,6 +256,7 @@ impl Aircraft {
             lat: (self.lat * 1e6).round() / 1e6,
             lon: (self.lon * 1e6).round() / 1e6,
             altitude_ft: self.alt.round() as i32,
+            flight_level_ft: Some(self.alt.round() as i32),
             ground_speed_kt: self.gs.round() as i32,
             track_deg: (self.track * 10.0).round() as f32 / 10.0,
             vertical_speed_fpm: vs as i32,
