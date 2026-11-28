@@ -1,0 +1,14 @@
+[package]
+name = "situ-render"
+description = "Scope display list and software rasteriser for Situscope"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+situ-core.workspace = true
+situ-proto.workspace = true
+tiny-skia = "0.12"
+fontdue = "0.9"
+
+[dev-dependencies]
+situ-sim.workspace = true

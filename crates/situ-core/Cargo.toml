@@ -1,0 +1,8 @@
+[package]
+name = "situ-core"
+description = "Traffic state, sector data and projection for Situscope"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+situ-proto.workspace = true

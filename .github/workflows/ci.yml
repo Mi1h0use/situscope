@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  display:
+    name: Display (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest, exe: situscope }
+          - { name: macos, os: macos-latest, exe: situscope }
+          - { name: windows, os: windows-latest, exe: situscope.exe }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      # The bridge's portable code is built here too, so the Rust tests can
+      # talk to the real C++ server.
+      - name: Build bridge test server
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S plugin -B plugin/build/portable -DCMAKE_BUILD_TYPE=Debug
+          cmake --build plugin/build/portable
+          ctest --test-dir plugin/build/portable --output-on-failure
+          echo "SITU_BRIDGE_SELFTEST=$PWD/plugin/build/portable/selftest_server" >> "$GITHUB_ENV"
+      - name: Bridge fixtures are up to date
+        if: runner.os == 'Linux'
+        run: plugin/build/portable/fixture_gen | diff - tests/fixtures/bridge_messages.ndjson
+
+      - name: Test
+        run: cargo test --workspace
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build release
+        run: cargo build --release -p situ-app -p situ-sim
+      - uses: actions/upload-artifact@v4
+        with:
+          name: situscope-${{ matrix.name }}
+          path: |
+            target/release/${{ matrix.exe }}
+            target/release/situ-sim${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  plugin:
+    name: EuroScope plugin (Win32)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S plugin -B plugin/build/win32 -A Win32
+      - name: Build
+        run: cmake --build plugin/build/win32 --config Release
+      - name: Test
+        run: ctest --test-dir plugin/build/win32 -C Release --output-on-failure
+      # Only present when the EuroScope SDK files are in the repository.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SituscopeBridge
+          path: plugin/build/win32/Release/SituscopeBridge.dll
+          if-no-files-found: warn

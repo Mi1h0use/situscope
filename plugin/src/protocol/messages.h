@@ -1,0 +1,77 @@
+// Wire messages of the Situscope bridge protocol.
+//
+// This file and messages.cpp have no EuroScope or Windows dependency so that
+// they can be built and tested anywhere. The authoritative description of the
+// format is docs/protocol.md; the Rust side lives in crates/situ-proto.
+#pragma once
+
+#include <string>
+
+namespace situ {
+
+constexpr int kProtocolVersion = 1;
+constexpr unsigned short kDefaultPort = 47810;
+
+struct Target {
+    std::string callsign;
+    double lat = 0.0;
+    double lon = 0.0;
+    int altitudeFt = 0;
+    int groundSpeedKt = 0;
+    double trackDeg = 0.0;
+    int verticalSpeedFpm = 0;
+    std::string squawk;
+    bool modeC = true;
+};
+
+struct FlightPlan {
+    std::string callsign;
+    std::string aircraftType;
+    std::string wake;
+    std::string rules;
+    std::string origin;
+    std::string destination;
+    std::string route;
+    int cruiseAltitudeFt = 0;
+    int clearedAltitudeFt = 0;
+    std::string assignedSquawk;
+    std::string scratchpad;
+    std::string trackingController;
+    std::string handoffTarget;
+    // One of: non_concerned, notified, coordinated, transfer_to_me, assumed,
+    // transfer_from_me, redundant.
+    std::string state = "non_concerned";
+};
+
+struct Controller {
+    std::string callsign;
+    std::string positionId;
+    double frequencyMhz = 0.0;
+    int facility = 0;
+    std::string name;
+};
+
+// Each function returns one JSON object without a trailing newline.
+// Input strings are taken as Windows-1252 / Latin-1, which is what EuroScope
+// hands out, and are emitted as valid UTF-8 JSON.
+std::string helloLine(const std::string& source, const std::string& version,
+                      const std::string& callsign);
+std::string toLine(const Target& target);
+std::string toLine(const FlightPlan& flightPlan);
+std::string toLine(const Controller& controller);
+std::string removeAircraftLine(const std::string& callsign);
+std::string removeControllerLine(const std::string& callsign);
+std::string syncedLine();
+std::string errorLine(const std::string& message);
+
+struct ClientHello {
+    int protocol = 0;
+    std::string client;
+    std::string token;
+};
+
+// Parses the first line a display sends. Returns false unless the line is a
+// JSON object with "type":"hello". Unknown fields are ignored.
+bool parseClientHello(const std::string& line, ClientHello& out);
+
+}  // namespace situ

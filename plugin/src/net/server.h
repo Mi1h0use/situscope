@@ -1,0 +1,68 @@
+// TCP server that streams bridge messages to connected displays.
+//
+// All socket work happens on one worker thread. publish() and friends only
+// take a mutex and copy a string, so they are safe and cheap to call from
+// EuroScope's main thread and can never block it on a slow display.
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace situ {
+
+class Server {
+public:
+    struct Config {
+        std::string bindAddress = "127.0.0.1";
+        unsigned short port = 0;  // 0 picks a free port, see port()
+        std::string token;        // empty: no token required
+        std::string helloLine;
+    };
+
+    Server() = default;
+    ~Server();
+    Server(const Server&) = delete;
+    Server& operator=(const Server&) = delete;
+
+    // Returns false and fills `error` if the socket cannot be set up.
+    bool start(const Config& config, std::string& error);
+    void stop();
+
+    unsigned short port() const { return port_; }
+    std::size_t clientCount() const { return clientCount_.load(); }
+
+    // Replaces the greeting sent to displays that connect from now on.
+    void setHello(const std::string& line);
+
+    // Sends `line` to every display and remembers it under `key` for displays
+    // that connect later. With `dedupe`, an unchanged line is not sent again.
+    void publish(const std::string& key, const std::string& line, bool dedupe);
+
+    // Forgets every remembered line whose key starts with `keyPrefix`, then
+    // sends `line` (the removal notice) if anything was actually forgotten.
+    void remove(const std::string& keyPrefix, const std::string& line);
+
+private:
+    struct Client;
+    void run();
+
+    Config config_;
+    unsigned short port_ = 0;
+    std::atomic<bool> running_{false};
+    std::atomic<std::size_t> clientCount_{0};
+    std::thread worker_;
+    std::intptr_t listenSocket_ = -1;
+
+    std::mutex mutex_;
+    std::map<std::string, std::string> cache_;  // guarded by mutex_
+    std::vector<std::string> pending_;          // guarded by mutex_
+    std::string hello_;                         // guarded by mutex_
+};
+
+}  // namespace situ

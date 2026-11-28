@@ -1,0 +1,20 @@
+[package]
+name = "situ-app"
+description = "Situscope display application"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "situscope"
+path = "src/main.rs"
+
+[dependencies]
+situ-proto.workspace = true
+situ-core.workspace = true
+situ-render.workspace = true
+situ-sim.workspace = true
+slint = "1.19"
+
+[build-dependencies]
+slint-build = "1.19"

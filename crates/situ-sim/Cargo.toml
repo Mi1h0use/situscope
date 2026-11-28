@@ -1,0 +1,8 @@
+[package]
+name = "situ-sim"
+description = "Synthetic traffic and replay server speaking the Situscope bridge protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+situ-proto.workspace = true

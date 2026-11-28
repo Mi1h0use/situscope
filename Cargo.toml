@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/Mi1h0use/situscope"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+situ-proto = { path = "crates/situ-proto" }
+situ-core = { path = "crates/situ-core" }
+situ-render = { path = "crates/situ-render" }
+situ-sim = { path = "crates/situ-sim" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

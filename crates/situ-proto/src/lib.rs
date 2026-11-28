@@ -1,0 +1,322 @@
+//! Wire protocol between the EuroScope bridge plugin and the Situscope display.
+//!
+//! Transport is a TCP stream of newline-delimited JSON objects. Every object
+//! carries a `type` field. The bridge sends [`ServerMessage`]s, the display
+//! sends [`ClientMessage`]s.
+//!
+//! Session flow:
+//!
+//! 1. Display connects and sends [`ClientMessage::Hello`].
+//! 2. Bridge answers with [`ServerMessage::Hello`], then one message per
+//!    entity it currently knows, then [`ServerMessage::Synced`].
+//! 3. From then on the bridge sends updates and removals as they happen.
+//!
+//! Fields that a sender does not know are omitted; receivers must ignore
+//! unknown fields and unknown message types so that either side can be
+//! upgraded first.
+
+use serde::{Deserialize, Serialize};
+
+/// Bumped only for incompatible changes. Additive changes keep the number.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Default TCP port of the bridge.
+pub const DEFAULT_PORT: u16 = 47810;
+
+/// Messages sent by the bridge (or by a simulator / replay standing in for it).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Hello(ServerHello),
+    Target(Target),
+    FlightPlan(FlightPlan),
+    Controller(Controller),
+    Remove(Remove),
+    /// Marks the end of the initial state dump after `hello`.
+    Synced,
+    /// The connection is refused or about to be closed by the bridge.
+    Error(ErrorInfo),
+    /// Any message type this build does not know about.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ServerHello {
+    pub protocol: u32,
+    /// Free-form name of the data source, e.g. `euroscope-bridge` or `sim`.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub version: String,
+    /// Callsign of the controller position the source is logged in as.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub callsign: String,
+}
+
+/// A surveillance position report for one aircraft.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Target {
+    pub callsign: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Pressure altitude in feet.
+    #[serde(default)]
+    pub altitude_ft: i32,
+    #[serde(default)]
+    pub ground_speed_kt: i32,
+    /// True track over the ground, degrees.
+    #[serde(default)]
+    pub track_deg: f32,
+    #[serde(default)]
+    pub vertical_speed_fpm: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub squawk: String,
+    /// False when the transponder is not reporting altitude.
+    #[serde(default = "yes")]
+    pub mode_c: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Target {
+    /// Matches what an omitted field deserialises to, including `mode_c`.
+    fn default() -> Self {
+        Self {
+            callsign: String::new(),
+            lat: 0.0,
+            lon: 0.0,
+            altitude_ft: 0,
+            ground_speed_kt: 0,
+            track_deg: 0.0,
+            vertical_speed_fpm: 0,
+            squawk: String::new(),
+            mode_c: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FlightPlanState {
+    #[default]
+    NonConcerned,
+    Notified,
+    Coordinated,
+    TransferToMe,
+    Assumed,
+    TransferFromMe,
+    Redundant,
+}
+
+/// Flight plan and controller-assigned data for one aircraft.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct FlightPlan {
+    pub callsign: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aircraft_type: String,
+    /// Wake turbulence category letter.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wake: String,
+    /// `I` or `V`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub destination: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub route: String,
+    #[serde(default)]
+    pub cruise_altitude_ft: i32,
+    /// 0 when nothing has been assigned.
+    #[serde(default)]
+    pub cleared_altitude_ft: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assigned_squawk: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scratchpad: String,
+    /// Callsign of the controller tracking the flight, empty if untracked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tracking_controller: String,
+    /// Callsign of the controller a handoff is pending to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub handoff_target: String,
+    #[serde(default)]
+    pub state: FlightPlanState,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Controller {
+    pub callsign: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub position_id: String,
+    #[serde(default)]
+    pub frequency_mhz: f64,
+    /// 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP/DEP, 6 CTR; 0 unknown.
+    #[serde(default)]
+    pub facility: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityKind {
+    /// The aircraft is gone: drops both its target and its flight plan.
+    Aircraft,
+    Controller,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Remove {
+    pub kind: EntityKind,
+    pub callsign: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ErrorInfo {
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Messages sent by the display.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Hello(ClientHello),
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ClientHello {
+    pub protocol: u32,
+    #[serde(default)]
+    pub client: String,
+    /// Shared secret, required when the bridge is configured with one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+}
+
+/// One line of a recording: a message plus seconds since recording start.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Recorded {
+    pub t: f64,
+    pub msg: ServerMessage,
+}
+
+/// Serialises a message to a single line, without the trailing newline.
+pub fn encode<T: Serialize>(msg: &T) -> String {
+    serde_json::to_string(msg).expect("protocol messages always serialise")
+}
+
+pub fn decode_server(line: &str) -> Result<ServerMessage, serde_json::Error> {
+    serde_json::from_str(line)
+}
+
+pub fn decode_client(line: &str) -> Result<ClientMessage, serde_json::Error> {
+    serde_json::from_str(line)
+}
+
+pub fn decode_recorded(line: &str) -> Result<Recorded, serde_json::Error> {
+    serde_json::from_str(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(msg: ServerMessage) {
+        let line = encode(&msg);
+        assert!(!line.contains('\n'));
+        assert_eq!(decode_server(&line).unwrap(), msg);
+    }
+
+    #[test]
+    fn roundtrips() {
+        roundtrip(ServerMessage::Hello(ServerHello {
+            protocol: PROTOCOL_VERSION,
+            source: "sim".into(),
+            version: "0.1.0".into(),
+            callsign: "MTL_CTR".into(),
+        }));
+        roundtrip(ServerMessage::Target(Target {
+            callsign: "ACA123".into(),
+            lat: 45.47,
+            lon: -73.74,
+            altitude_ft: 35000,
+            ground_speed_kt: 450,
+            track_deg: 271.5,
+            vertical_speed_fpm: -800,
+            squawk: "2301".into(),
+            mode_c: true,
+        }));
+        roundtrip(ServerMessage::FlightPlan(FlightPlan {
+            callsign: "ACA123".into(),
+            aircraft_type: "B38M".into(),
+            state: FlightPlanState::TransferToMe,
+            ..Default::default()
+        }));
+        roundtrip(ServerMessage::Controller(Controller {
+            callsign: "MTL_CTR".into(),
+            frequency_mhz: 132.35,
+            facility: 6,
+            ..Default::default()
+        }));
+        roundtrip(ServerMessage::Remove(Remove {
+            kind: EntityKind::Aircraft,
+            callsign: "ACA123".into(),
+        }));
+        roundtrip(ServerMessage::Synced);
+    }
+
+    #[test]
+    fn wire_format_is_stable() {
+        let line = encode(&ServerMessage::Remove(Remove {
+            kind: EntityKind::Controller,
+            callsign: "MTL_CTR".into(),
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"remove","kind":"controller","callsign":"MTL_CTR"}"#
+        );
+        assert_eq!(encode(&ServerMessage::Synced), r#"{"type":"synced"}"#);
+    }
+
+    #[test]
+    fn tolerates_unknown_types_and_fields() {
+        assert_eq!(
+            decode_server(r#"{"type":"something_new","x":1}"#).unwrap(),
+            ServerMessage::Unknown
+        );
+        let t = decode_server(r#"{"type":"target","callsign":"X","lat":1,"lon":2,"future":true}"#)
+            .unwrap();
+        match t {
+            ServerMessage::Target(t) => {
+                assert_eq!(t.callsign, "X");
+                assert!(t.mode_c);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_hello() {
+        let line = encode(&ClientMessage::Hello(ClientHello {
+            protocol: 1,
+            client: "situscope".into(),
+            token: String::new(),
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"hello","protocol":1,"client":"situscope"}"#
+        );
+        assert!(matches!(
+            decode_client(&line).unwrap(),
+            ClientMessage::Hello(_)
+        ));
+    }
+}

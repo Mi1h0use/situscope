@@ -1,0 +1,74 @@
+// One of each message, with awkward values, shared by the test programs.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "../src/protocol/messages.h"
+
+namespace situ {
+
+struct Sample {
+    std::string key;
+    std::string line;
+};
+
+inline std::vector<Sample> sampleMessages() {
+    Target target;
+    target.callsign = "ACA123";
+    target.lat = 45.470556;
+    target.lon = -73.740833;
+    target.altitudeFt = 35012;
+    target.groundSpeedKt = 447;
+    target.trackDeg = 271.46;
+    target.verticalSpeedFpm = -1200;
+    target.squawk = "2301";
+
+    Target primaryOnly;
+    primaryOnly.callsign = "CFABC";
+    primaryOnly.lat = -0.5;
+    primaryOnly.lon = 179.999999;
+    primaryOnly.modeC = false;
+
+    FlightPlan plan;
+    plan.callsign = "ACA123";
+    plan.aircraftType = "B38M";
+    plan.wake = "M";
+    plan.rules = "I";
+    plan.origin = "CYUL";
+    plan.destination = "CYYZ";
+    plan.route = "KANUR T781 \"QUOTED\" back\\slash";
+    plan.cruiseAltitudeFt = 36000;
+    plan.clearedAltitudeFt = 24000;
+    plan.assignedSquawk = "2301";
+    plan.scratchpad = "RWY 24R\tILS";
+    plan.trackingController = "MTL_CTR";
+    plan.handoffTarget = "TOR_CTR";
+    plan.state = "transfer_from_me";
+
+    FlightPlan minimal;
+    minimal.callsign = "CFABC";
+
+    Controller controller;
+    controller.callsign = "MTL_CTR";
+    controller.positionId = "MT";
+    controller.frequencyMhz = 132.35;
+    controller.facility = 6;
+    // Latin-1 bytes, as EuroScope would hand them over.
+    controller.name = "Ren\xE9 L\xE9vesque";
+
+    return {
+        {"", helloLine("euroscope-bridge", "0.1.0", "MTL_CTR")},
+        {"c:MTL_CTR", toLine(controller)},
+        {"a:ACA123:f", toLine(plan)},
+        {"a:ACA123:t", toLine(target)},
+        {"a:CFABC:f", toLine(minimal)},
+        {"a:CFABC:t", toLine(primaryOnly)},
+        {"", removeAircraftLine("CFABC")},
+        {"", removeControllerLine("MTL_CTR")},
+        {"", errorLine("invalid token")},
+        {"", syncedLine()},
+    };
+}
+
+}  // namespace situ

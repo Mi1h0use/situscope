@@ -1,0 +1,9 @@
+[package]
+name = "situ-proto"
+description = "Wire protocol between the Situscope bridge plugin and the display"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

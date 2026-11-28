@@ -1,0 +1,303 @@
+#include "bridge_plugin.h"
+
+#include <cstdlib>
+#include <cstring>
+
+#include "protocol/messages.h"
+
+#ifndef SITU_BRIDGE_VERSION
+#define SITU_BRIDGE_VERSION "0.0.0"
+#endif
+
+namespace situ {
+namespace {
+
+using namespace EuroScopePlugIn;
+
+const char* const kPluginName = "Situscope Bridge";
+const char* const kSettingPort = "SituscopePort";
+const char* const kSettingBind = "SituscopeBind";
+const char* const kSettingToken = "SituscopeToken";
+
+std::string text(const char* s) { return s ? std::string(s) : std::string(); }
+
+const char* stateName(int state) {
+    switch (state) {
+        case FLIGHT_PLAN_STATE_NOTIFIED: return "notified";
+        case FLIGHT_PLAN_STATE_COORDINATED: return "coordinated";
+        case FLIGHT_PLAN_STATE_TRANSFER_TO_ME_INITIATED: return "transfer_to_me";
+        case FLIGHT_PLAN_STATE_TRANSFER_FROM_ME_INITIATED: return "transfer_from_me";
+        case FLIGHT_PLAN_STATE_ASSUMED: return "assumed";
+        case FLIGHT_PLAN_STATE_REDUNDANT: return "redundant";
+        default: return "non_concerned";
+    }
+}
+
+std::string targetKey(const std::string& callsign) { return "a:" + callsign + ":t"; }
+std::string planKey(const std::string& callsign) { return "a:" + callsign + ":f"; }
+std::string aircraftPrefix(const std::string& callsign) { return "a:" + callsign + ":"; }
+std::string controllerKey(const std::string& callsign) { return "c:" + callsign; }
+
+}  // namespace
+
+// Nothing thrown in here may ever reach EuroScope: an escaped exception
+// would take the whole controller client down with it.
+#define SITU_GUARD_BEGIN try {
+#define SITU_GUARD_END \
+    }                  \
+    catch (...) {      \
+    }
+
+BridgePlugin::BridgePlugin()
+    : CPlugIn(COMPATIBILITY_CODE, kPluginName, SITU_BRIDGE_VERSION, "Situscope contributors",
+              "github.com/Mi1h0use/situscope") {
+    SITU_GUARD_BEGIN
+    startServer();
+    SITU_GUARD_END
+}
+
+BridgePlugin::~BridgePlugin() {
+    SITU_GUARD_BEGIN
+    server_.stop();
+    SITU_GUARD_END
+}
+
+std::string BridgePlugin::setting(const char* key, const std::string& fallback) {
+    const char* value = GetDataFromSettings(key);
+    return (value && *value) ? std::string(value) : fallback;
+}
+
+void BridgePlugin::say(const std::string& message) {
+    DisplayUserMessage("Situscope", "Bridge", message.c_str(), true, true, false, false, false);
+}
+
+void BridgePlugin::startServer() {
+    Server::Config config;
+    bindAddress_ = setting(kSettingBind, "127.0.0.1");
+    config.bindAddress = bindAddress_;
+    int port = std::atoi(setting(kSettingPort, std::to_string(kDefaultPort)).c_str());
+    config.port = (port > 0 && port < 65536) ? static_cast<unsigned short>(port) : kDefaultPort;
+    config.token = setting(kSettingToken, "");
+    config.helloLine = helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_);
+
+    // Anything but loopback exposes traffic data to the network, so it is
+    // only allowed together with a token.
+    if (config.bindAddress != "127.0.0.1" && config.token.empty()) {
+        say("Refusing to listen on " + config.bindAddress +
+            " without a token. Set one with: .situ token <secret>");
+        listening_ = false;
+        return;
+    }
+
+    std::string error;
+    listening_ = server_.start(config, error);
+    if (listening_) {
+        say("Listening on " + config.bindAddress + ":" + std::to_string(server_.port()));
+        sweep();
+    } else {
+        say("Not running: " + error);
+    }
+}
+
+void BridgePlugin::publishTarget(CRadarTarget& rt) {
+    if (!rt.IsValid()) return;
+    CRadarTargetPositionData pos = rt.GetPosition();
+    if (!pos.IsValid()) return;
+    Target t;
+    t.callsign = text(rt.GetCallsign());
+    if (t.callsign.empty()) return;
+    CPosition where = pos.GetPosition();
+    t.lat = where.m_Latitude;
+    t.lon = where.m_Longitude;
+    t.altitudeFt = pos.GetPressureAltitude();
+    t.groundSpeedKt = pos.GetReportedGS();
+    t.trackDeg = rt.GetTrackHeading();
+    t.verticalSpeedFpm = rt.GetVerticalSpeed();
+    t.squawk = text(pos.GetSquawk());
+    t.modeC = pos.GetTransponderC();
+    // Never deduplicated: a repeated report still proves the target is alive.
+    server_.publish(targetKey(t.callsign), toLine(t), false);
+}
+
+void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
+    if (!fp.IsValid()) return;
+    FlightPlan f;
+    f.callsign = text(fp.GetCallsign());
+    if (f.callsign.empty()) return;
+
+    CFlightPlanData data = fp.GetFlightPlanData();
+    f.aircraftType = text(data.GetAircraftFPType());
+    char wake = data.GetAircraftWtc();
+    if (wake > ' ' && wake != '?') f.wake = std::string(1, wake);
+    f.rules = text(data.GetPlanType());
+    f.origin = text(data.GetOrigin());
+    f.destination = text(data.GetDestination());
+    f.route = text(data.GetRoute());
+    f.cruiseAltitudeFt = data.GetFinalAltitude();
+
+    CFlightPlanControllerAssignedData assigned = fp.GetControllerAssignedData();
+    // EuroScope uses 1 and 2 for "cleared approach" markers, not altitudes.
+    int cleared = assigned.GetClearedAltitude();
+    f.clearedAltitudeFt = cleared > 2 ? cleared : 0;
+    f.assignedSquawk = text(assigned.GetSquawk());
+    f.scratchpad = text(assigned.GetScratchPadString());
+
+    f.trackingController = text(fp.GetTrackingControllerCallsign());
+    f.handoffTarget = text(fp.GetHandoffTargetControllerCallsign());
+    f.state = stateName(fp.GetState());
+    server_.publish(planKey(f.callsign), toLine(f), true);
+}
+
+void BridgePlugin::publishController(CController& c) {
+    if (!c.IsValid() || !c.IsController()) return;
+    Controller out;
+    out.callsign = text(c.GetCallsign());
+    if (out.callsign.empty()) return;
+    out.positionId = text(c.GetPositionId());
+    out.frequencyMhz = c.GetPrimaryFrequency();
+    out.facility = c.GetFacility();
+    out.name = text(c.GetFullName());
+    server_.publish(controllerKey(out.callsign), toLine(out), true);
+}
+
+// Walks everything EuroScope knows. Tracking and handoff changes do not
+// reliably come with a callback, so this runs every second; unchanged data
+// is filtered out by the server and costs nothing on the wire.
+void BridgePlugin::sweep() {
+    for (CFlightPlan fp = FlightPlanSelectFirst(); fp.IsValid(); fp = FlightPlanSelectNext(fp)) {
+        publishFlightPlan(fp);
+    }
+    for (CController c = ControllerSelectFirst(); c.IsValid(); c = ControllerSelectNext(c)) {
+        publishController(c);
+    }
+
+    CController me = ControllerMyself();
+    std::string callsign = me.IsValid() ? text(me.GetCallsign()) : std::string();
+    if (callsign != myCallsign_) {
+        myCallsign_ = callsign;
+        server_.setHello(helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_));
+    }
+}
+
+void BridgePlugin::OnRadarTargetPositionUpdate(CRadarTarget radarTarget) {
+    SITU_GUARD_BEGIN
+    if (listening_) publishTarget(radarTarget);
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnFlightPlanFlightPlanDataUpdate(CFlightPlan flightPlan) {
+    SITU_GUARD_BEGIN
+    if (listening_) publishFlightPlan(flightPlan);
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnFlightPlanControllerAssignedDataUpdate(CFlightPlan flightPlan, int) {
+    SITU_GUARD_BEGIN
+    if (listening_) publishFlightPlan(flightPlan);
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnFlightPlanDisconnect(CFlightPlan flightPlan) {
+    SITU_GUARD_BEGIN
+    if (!listening_ || !flightPlan.IsValid()) return;
+    std::string callsign = text(flightPlan.GetCallsign());
+    if (!callsign.empty()) server_.remove(aircraftPrefix(callsign), removeAircraftLine(callsign));
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnControllerPositionUpdate(CController controller) {
+    SITU_GUARD_BEGIN
+    if (listening_) publishController(controller);
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnControllerDisconnect(CController controller) {
+    SITU_GUARD_BEGIN
+    if (!listening_ || !controller.IsValid()) return;
+    std::string callsign = text(controller.GetCallsign());
+    if (!callsign.empty()) {
+        server_.remove(controllerKey(callsign), removeControllerLine(callsign));
+    }
+    SITU_GUARD_END
+}
+
+void BridgePlugin::OnTimer(int) {
+    SITU_GUARD_BEGIN
+    if (listening_) sweep();
+    SITU_GUARD_END
+}
+
+// Chat-line commands:
+//   .situ                    show status
+//   .situ port <number>      change the TCP port
+//   .situ bind <address>     127.0.0.1 (default) or e.g. 0.0.0.0 for other PCs
+//   .situ token <secret>     require this token from displays ("none" clears)
+bool BridgePlugin::OnCompileCommand(const char* commandLine) {
+    SITU_GUARD_BEGIN
+    std::string line = text(commandLine);
+    if (line.compare(0, 5, ".situ") != 0 || (line.size() > 5 && line[5] != ' ')) return false;
+
+    std::string rest = line.size() > 6 ? line.substr(6) : std::string();
+    std::string verb = rest.substr(0, rest.find(' '));
+    std::string arg = rest.size() > verb.size() + 1 ? rest.substr(verb.size() + 1) : std::string();
+
+    if (verb.empty()) {
+        if (listening_) {
+            say("Listening on " + bindAddress_ + ":" + std::to_string(server_.port()) + ", " +
+                std::to_string(server_.clientCount()) + " display(s) connected");
+        } else {
+            say("Not running. Check the settings with .situ port / bind / token");
+        }
+        return true;
+    }
+
+    const char* key = nullptr;
+    const char* label = nullptr;
+    if (verb == "port") {
+        int port = std::atoi(arg.c_str());
+        if (port <= 0 || port > 65535) {
+            say("Usage: .situ port <1-65535>");
+            return true;
+        }
+        key = kSettingPort;
+        label = "TCP port of the Situscope bridge";
+    } else if (verb == "bind" && !arg.empty()) {
+        key = kSettingBind;
+        label = "Address the Situscope bridge listens on";
+    } else if (verb == "token" && !arg.empty()) {
+        if (arg == "none") arg.clear();
+        key = kSettingToken;
+        label = "Token displays must present to the Situscope bridge";
+    } else {
+        say("Commands: .situ | .situ port <n> | .situ bind <address> | .situ token <secret|none>");
+        return true;
+    }
+
+    SaveDataToSettings(key, label, arg.c_str());
+    server_.stop();
+    listening_ = false;
+    startServer();
+    return true;
+    SITU_GUARD_END
+    return false;
+}
+
+}  // namespace situ
+
+namespace {
+situ::BridgePlugin* g_plugin = nullptr;
+}
+
+void __declspec(dllexport) EuroScopePlugInInit(EuroScopePlugIn::CPlugIn** ppPlugInInstance) {
+    try {
+        g_plugin = new situ::BridgePlugin();
+    } catch (...) {
+        g_plugin = nullptr;
+    }
+    *ppPlugInInstance = g_plugin;
+}
+
+void __declspec(dllexport) EuroScopePlugInExit() {
+    delete g_plugin;
+    g_plugin = nullptr;
+}

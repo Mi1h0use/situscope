@@ -1,0 +1,20 @@
+/target/
+/plugin/build/
+/plugin/out/
+/build/
+.vs/
+CMakeUserPresets.json
+*.user
+
+# Sector packages are licensed by their providers and must not be committed.
+*.sct
+*.sct2
+*.ese
+*.prf
+*.asr
+!/tests/fixtures/*.sct
+
+# Local recordings and screenshots
+*.rec.ndjson
+/local/
+.DS_Store
