@@ -78,6 +78,37 @@ pub struct DisplayList {
 }
 
 impl DisplayList {
+    /// Moves everything down by `dy` whole pixels.
+    pub fn shift_down(&mut self, dy: i32) {
+        let f = dy as f32;
+        for item in &mut self.items {
+            match item {
+                Item::Lines { segments, .. } => {
+                    for s in segments {
+                        s[1] += f;
+                        s[3] += f;
+                    }
+                }
+                Item::Circle { cy, .. } => *cy += f,
+                Item::Fill { points, .. } | Item::Polygon { points, .. } => {
+                    for p in points {
+                        p[1] += f;
+                    }
+                }
+                Item::Text { y, .. } => *y += f,
+                Item::Pen { points, .. } | Item::PenFill { points, .. } => {
+                    for p in points {
+                        p[1] += dy;
+                    }
+                }
+                Item::Rect { rect, .. } | Item::Ellipse { rect, .. } => {
+                    rect[1] += dy;
+                    rect[3] += dy;
+                }
+            }
+        }
+    }
+
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.items.iter().filter_map(|i| match i {
             Item::Text { text, .. } => Some(text.as_str()),

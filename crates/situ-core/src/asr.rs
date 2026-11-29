@@ -62,6 +62,8 @@ pub struct Asr {
     /// Targets above this altitude are hidden; 0 for no limit.
     pub above_ft: i32,
     pub history_dots: u32,
+    /// Leader line length (`LEADER`), in the unit the display chose.
+    pub leader: i32,
     /// Clockwise rotation of the map, in degrees.
     pub rotation_deg: f64,
     /// South-west and north-east corners of the area shown on opening.
@@ -97,6 +99,7 @@ impl Asr {
                 "BELOW" => out.below_ft = rest.trim().parse().unwrap_or(0),
                 "ABOVE" => out.above_ft = rest.trim().parse().unwrap_or(0),
                 "HISTORY_DOTS" => out.history_dots = rest.trim().parse().unwrap_or(0),
+                "LEADER" => out.leader = rest.trim().parse().unwrap_or(0),
                 "DisplayRotation" => out.rotation_deg = rest.trim().parse().unwrap_or(0.0),
                 "WINDOWAREA" => {
                     let v: Vec<f64> = rest

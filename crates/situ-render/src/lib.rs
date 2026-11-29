@@ -3,6 +3,7 @@
 //! paints it with a CPU rasteriser. Keeping the list in between means the
 //! scope logic can be tested without pixels and the backend can be swapped.
 
+pub mod chrome;
 pub mod display_list;
 pub mod fonts;
 pub mod raster;

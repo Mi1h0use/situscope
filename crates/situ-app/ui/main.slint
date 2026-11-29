@@ -1,15 +1,15 @@
 export component MainWindow inherits Window {
-    // The OS title bar carries the connection status.
-    title: root.status == "" ? "Situscope" : "Situscope - " + root.status;
+    // EuroScope draws its own title bar; so does the application.
+    title: "Situscope";
+    no-frame: true;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 480px;
     min-height: 320px;
     background: #000000;
 
-    // The radar area, rendered by the application at physical resolution.
+    // The whole window, rendered by the application at physical resolution.
     in property <image> scope;
-    in property <string> status;
     out property <length> scope-width: area.width;
     out property <length> scope-height: area.height;
 

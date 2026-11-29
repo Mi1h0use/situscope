@@ -20,8 +20,9 @@ use situ_proto::{
     AircraftCommand, ClientMessage, FlightPlanState, Handoff, HandoffAction, ServerMessage,
     DEFAULT_PORT,
 };
+use situ_render::chrome::{self, Handler, TitleButton, TitleInfo};
 use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
-use situ_render::{PreparedSector, Rasterizer, Style};
+use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use source::{Source, SourceEvent, SourceSpec};
@@ -158,6 +159,8 @@ struct Press {
     moved: bool,
     /// For a middle-button tag drag: the aircraft and its tag offset then.
     tag: Option<(String, (i32, i32))>,
+    /// For a title bar drag: where the window was when it started.
+    window_at: Option<(i32, i32)>,
 }
 
 struct App {
@@ -179,8 +182,16 @@ struct App {
     style: Style,
     rasterizer: Rasterizer,
     source: Source,
-    source_status: String,
-    notice: String,
+    /// Messages in the chat area, oldest first.
+    chat: Vec<String>,
+    last_status: String,
+    /// Name of the open display file, for the title bar.
+    display_name: String,
+    /// Window size in physical pixels.
+    window: (f64, f64),
+    title_buttons: Vec<([i32; 4], TitleButton)>,
+    /// The second the title bar clock last showed.
+    clock_second: u64,
     connected: bool,
     /// The centre follows the traffic until the user or a sector file fixes it.
     auto_center: bool,
@@ -261,7 +272,10 @@ impl App {
                         // Stale targets must not sit on the scope looking live.
                         self.store.clear();
                     }
-                    self.source_status = text;
+                    if text != self.last_status {
+                        self.say(&text);
+                        self.last_status = text;
+                    }
                     self.connected = connected;
                     self.dirty = true;
                 }
@@ -269,8 +283,8 @@ impl App {
                     match &*msg {
                         ServerMessage::Result(result) => {
                             if !result.ok {
-                                self.notice = result.message.clone();
-                                self.dirty = true;
+                                let message = result.message.clone();
+                                self.say(&message);
                             }
                             continue;
                         }
@@ -338,10 +352,63 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn status_line(&self) -> String {
-        let mut parts = vec![self.source_status.clone(), self.notice.clone()];
-        parts.retain(|p| !p.is_empty());
-        parts.join(" - ")
+    /// Adds a line to the chat area, the way EuroScope shows plug-in
+    /// messages: `[HH:MM:SS] Sender: text`.
+    fn say(&mut self, text: &str) {
+        let (h, m, sec) = utc_now();
+        self.chat
+            .push(format!("[{h:02}:{m:02}:{sec:02}] Situscope: {text}"));
+        if self.chat.len() > 200 {
+            self.chat.remove(0);
+        }
+        self.dirty = true;
+    }
+
+    /// Height of the title bar in physical pixels.
+    fn title_height(&self) -> i32 {
+        (chrome::TITLE_HEIGHT as f32 * self.style.scale).round() as i32
+    }
+
+    /// Converts window pixels to radar-area pixels, if inside the radar.
+    fn to_radar(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+        let y = y - self.title_height() as f64;
+        (y >= 0.0 && y < self.view.height).then_some((x, y))
+    }
+
+    fn title_button(&self, (x, y): (f64, f64)) -> Option<TitleButton> {
+        let (x, y) = (x as i32, y as i32);
+        self.title_buttons
+            .iter()
+            .find(|([l, t, r, b], _)| x >= *l && x < *r && y >= *t && y < *b)
+            .map(|(_, b)| *b)
+    }
+
+    fn title_info(&self) -> TitleInfo {
+        let me = self.store.source().map(|s| s.callsign.clone());
+        let frequency = me
+            .as_ref()
+            .and_then(|cs| self.store.controllers().find(|c| &c.callsign == cs))
+            .map_or("199.998".to_owned(), |c| format!("{:.3}", c.frequency_mhz));
+        let level = |ft: i32| format!("{:03}", ft / 100);
+        let (below, above) = self
+            .asr
+            .as_ref()
+            .map_or((0, 0), |a| (a.below_ft, a.above_ft));
+        let (h, m, s) = utc_now();
+        TitleInfo {
+            // EuroScope's own network connection, which the bridge reveals
+            // through the callsign it is logged in as.
+            connected: self.connected && me.as_ref().is_some_and(|c| !c.is_empty()),
+            callsign: me
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "[???]".into()),
+            frequency,
+            display: self.display_name.clone(),
+            asel: self.store.asel().unwrap_or("").to_owned(),
+            clock: format!("{h:02}:{m:02}:{s:02}"),
+            leader: self.asr.as_ref().map_or(0, |a| a.leader).to_string(),
+            altitude_filter: format!("{}-{}", level(below), level(above)),
+        }
     }
 
     /// Sends a command if the source takes them; does nothing otherwise.
@@ -469,7 +536,7 @@ impl App {
     }
 
     fn render(&mut self) -> Option<Image> {
-        let (w, h) = (self.view.width as u32, self.view.height as u32);
+        let (w, h) = (self.window.0 as u32, self.window.1 as u32);
         self.situ.my_id = self.my_id();
         let mut list =
             situ_render::scope::build_map(self.prepared.as_ref(), &self.view, &self.style);
@@ -510,7 +577,39 @@ impl App {
                 &mut self.layout,
             );
         }
-        let pixmap = self.rasterizer.render(&list, w, h)?;
+        // The radar area between the title bar and the chat area.
+        let title = self.title_height();
+        let chat_background = self
+            .style
+            .symbology
+            .color("Chat", "background")
+            .unwrap_or([8, 8, 8]);
+        let mut window = DisplayList {
+            background: chat_background,
+            items: vec![Item::Rect {
+                rect: [0, title, w as i32, title + self.view.height as i32],
+                color: list.background,
+                filled: true,
+            }],
+        };
+        list.shift_down(title);
+        window.items.extend(list.items);
+        let handlers = [Handler {
+            name: "Situscope".into(),
+            unread: false,
+            selected: false,
+        }];
+        let chat = chrome::Chat {
+            handlers: &handlers,
+            lines: &self.chat,
+            command: "",
+            background: chat_background,
+        };
+        chrome::draw_chat(&mut window, w as i32, h as i32, self.style.scale, &chat);
+        let info = self.title_info();
+        self.title_buttons = chrome::draw_title_bar(&mut window, w as i32, self.style.scale, &info);
+
+        let pixmap = self.rasterizer.render(&window, w, h)?;
         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pixmap.data(), w, h);
         Some(Image::from_rgba8_premultiplied(buffer))
     }
@@ -534,14 +633,14 @@ fn main() {
 fn run(options: Options) -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
 
-    let mut notice = String::new();
+    let mut notices = Vec::new();
     let sector = options
         .sector
         .as_ref()
         .and_then(|path| match SectorData::load(path) {
             Ok(sector) => Some(sector),
             Err(e) => {
-                notice = format!("sector file {}: {e}", path.display());
+                notices.push(format!("sector file {}: {e}", path.display()));
                 None
             }
         });
@@ -574,7 +673,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     let asr = match options.asr.as_deref().map(Asr::load) {
         Some(Ok(asr)) => Some(asr),
         Some(Err(e)) => {
-            notice = format!("display file: {e}");
+            notices.push(format!("display file: {e}"));
             None
         }
         None => None,
@@ -598,8 +697,17 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         style,
         rasterizer: Rasterizer::new(),
         source: source::spawn(options.source),
-        source_status: String::new(),
-        notice,
+        chat: Vec::new(),
+        last_status: String::new(),
+        display_name: options
+            .asr
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().trim().to_owned())
+            .unwrap_or_default(),
+        window: (1.0, 1.0),
+        title_buttons: Vec::new(),
+        clock_second: 0,
         connected: false,
         auto_center: fixed_center.is_none(),
         press: None,
@@ -611,6 +719,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         let mut app = app.borrow_mut();
         app.set_projection(fixed_center.unwrap_or(DEFAULT_CENTER));
         app.open_asr(asr);
+        for notice in notices {
+            app.say(&notice);
+        }
     }
 
     // Slint reports logical pixels; the scope works in physical ones.
@@ -625,14 +736,22 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
 
     ui.on_pointer({
         let (app, scale) = (app.clone(), scale.clone());
+        let weak = ui.as_weak();
         move |kind, button, x, y| {
+            let Some(ui) = weak.upgrade() else { return };
             let s = scale();
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
             if kind == 0 {
+                let window_at = (button == 0 && app.title_button(at) == Some(TitleButton::Drag))
+                    .then(|| {
+                        let p = ui.window().position();
+                        (p.x, p.y)
+                    });
                 // Middle button on an alpha tag item starts a tag drag.
+                let radar = app.to_radar(at);
                 let tag = (button == 2)
-                    .then(|| app.layout.hit(at.0 as i32, at.1 as i32).cloned())
+                    .then(|| radar.and_then(|r| app.layout.hit(r.0 as i32, r.1 as i32).cloned()))
                     .flatten()
                     .filter(|h| h.part != Part::Symbol && h.part != Part::Squawk)
                     .map(|h| {
@@ -650,6 +769,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     last: at,
                     moved: false,
                     tag,
+                    window_at,
                 });
                 return;
             }
@@ -657,7 +777,23 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 return;
             };
             if press.button == button && !press.moved {
-                app.click(button, at.0, at.1);
+                if let Some(b) = (button == 0).then(|| app.title_button(at)).flatten() {
+                    match b {
+                        TitleButton::Minimize => ui.window().set_minimized(true),
+                        TitleButton::Maximize => {
+                            let maximized = ui.window().is_maximized();
+                            ui.window().set_maximized(!maximized);
+                        }
+                        TitleButton::Close => {
+                            let _ = slint::quit_event_loop();
+                        }
+                        // What the first button does in EuroScope is not
+                        // known yet.
+                        TitleButton::Restore | TitleButton::Drag => {}
+                    }
+                } else if let Some(r) = app.to_radar(at) {
+                    app.click(button, r.0, r.1);
+                }
             } else if press.button != button {
                 app.press = Some(press);
             }
@@ -665,7 +801,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     });
     ui.on_moved({
         let (app, scale) = (app.clone(), scale.clone());
+        let weak = ui.as_weak();
         move |x, y| {
+            let Some(ui) = weak.upgrade() else { return };
             let s = scale();
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
@@ -675,7 +813,15 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             if (at.0 - press.start.0).hypot(at.1 - press.start.1) > CLICK_SLOP_PX {
                 press.moved = true;
             }
-            if press.moved {
+            if press.moved && press.window_at.is_some() {
+                // Moving the window brings the mouse back to where it was
+                // pressed, so each move shifts the window by the offset.
+                let dx = (at.0 - press.start.0).round() as i32;
+                let dy = (at.1 - press.start.1).round() as i32;
+                let p = ui.window().position();
+                ui.window()
+                    .set_position(slint::PhysicalPosition::new(p.x + dx, p.y + dy));
+            } else if press.moved {
                 match (press.button, &press.tag) {
                     // Right-drag pans, as in EuroScope.
                     (1, _) => {
@@ -701,7 +847,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let mut app = app.borrow_mut();
             // One mouse wheel notch is about 60-120 units depending on the OS.
             let factor = (delta as f64 / 400.0).clamp(-1.0, 1.0).exp();
-            app.view.zoom_at(x as f64 * s, y as f64 * s, factor);
+            if let Some((x, y)) = app.to_radar((x as f64 * s, y as f64 * s)) {
+                app.view.zoom_at(x, y, factor);
+            }
             app.dirty = true;
         }
     });
@@ -727,10 +875,18 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let s = ui.window().scale_factor();
             let width = (ui.get_scope_width() * s).round().max(1.0) as f64;
             let height = (ui.get_scope_height() * s).round().max(1.0) as f64;
-            if width != app.view.width || height != app.view.height || s != app.style.scale {
-                app.view.width = width;
-                app.view.height = height;
+            if (width, height) != app.window || s != app.style.scale {
+                app.window = (width, height);
                 app.style.scale = s;
+                let furniture = ((chrome::TITLE_HEIGHT + chrome::chat_height()) as f32 * s) as f64;
+                app.view.width = width;
+                app.view.height = (height - furniture).max(1.0);
+                app.dirty = true;
+            }
+            // The title bar clock.
+            let second = utc_seconds();
+            if second != app.clock_second {
+                app.clock_second = second;
                 app.dirty = true;
             }
             app.fit_pending_area();
@@ -740,7 +896,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 if let Some(image) = app.render() {
                     ui.set_scope(image);
                 }
-                ui.set_status(app.status_line().into());
             }
 
             if let Some(path) = &screenshot {
@@ -795,4 +950,17 @@ fn save_screenshot(ui: &MainWindow, path: &std::path::Path) -> Result<(), String
     let size = IntSize::from_wh(shot.width(), shot.height()).ok_or("empty window")?;
     let pixmap = Pixmap::from_vec(shot.as_bytes().to_vec(), size).ok_or("bad snapshot size")?;
     pixmap.save_png(path).map_err(|e| e.to_string())
+}
+
+/// Seconds since the Unix epoch.
+fn utc_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Current UTC time of day as hours, minutes, seconds.
+fn utc_now() -> (u64, u64, u64) {
+    let day = utc_seconds() % 86_400;
+    (day / 3600, day / 60 % 60, day % 60)
 }
