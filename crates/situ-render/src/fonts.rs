@@ -6,7 +6,8 @@
 //!
 //! The faces come from the user's system when present: the "EuroScope" font
 //! installed with EuroScope, and Segoe UI. Without them the bundled DejaVu
-//! Sans Mono stands in, silently.
+//! Sans Mono stands in, silently. Setting `SITUSCOPE_BUNDLED_FONTS` forces
+//! the bundled font, for tests that compare pixels.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -42,7 +43,12 @@ pub fn fonts() -> &'static Fonts {
 impl Fonts {
     fn load() -> Self {
         let fallback = || parse(FALLBACK).expect("bundled font is valid");
+        // Tests that compare pixels must not depend on what is installed.
+        let system = std::env::var_os("SITUSCOPE_BUNDLED_FONTS").is_none();
         let find = |names: &[&str]| {
+            if !system {
+                return None;
+            }
             names
                 .iter()
                 .flat_map(|name| font_dirs().into_iter().map(move |d| d.join(name)))

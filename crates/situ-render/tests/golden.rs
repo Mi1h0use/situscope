@@ -25,6 +25,8 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn render_scene(scale: f32) -> Pixmap {
+    // The same pixels on every machine, whatever fonts it has.
+    std::env::set_var("SITUSCOPE_BUNDLED_FONTS", "1");
     let sector = SectorData::load(&fixture("demo.sct")).unwrap();
     assert_eq!(sector.skipped_lines, 0);
     let projection = Projection::new(sector.default_center().unwrap());
