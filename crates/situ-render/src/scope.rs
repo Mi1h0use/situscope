@@ -7,38 +7,22 @@ use situ_core::ese::FreeText;
 use situ_core::geo::{LatLon, Projection, View};
 use situ_core::sector::{LineKind, SectorData};
 use situ_core::store::TrafficStore;
-use situ_core::symbology::Symbology;
+use situ_core::symbology::{
+    ElementStyle, SymbolCmd, Symbology, SYMBOL_AIRPORT, SYMBOL_FIX, SYMBOL_NDB, SYMBOL_VOR,
+};
 
 use crate::display_list::{Color, DisplayList, Face, Item};
 
-/// Colours and sizes. Sizes are in logical pixels and get multiplied by
-/// `scale` so the picture looks the same on high-density screens.
+/// How the map is drawn: EuroScope symbology settings, or neutral defaults
+/// without them. Sizes are in EuroScope pixels and get multiplied by `scale`
+/// so the picture keeps its proportions on high-density screens.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
     pub scale: f32,
-    pub background: Color,
-    pub geo: Color,
-    pub boundary: Color,
-    pub procedure: Color,
-    pub runway: Color,
-    pub region: Color,
-    pub fix: Color,
-    pub fix_name: Color,
-    pub navaid: Color,
-    pub navaid_name: Color,
-    pub airport: Color,
-    pub airport_name: Color,
-    pub label: Color,
+    pub symbology: Symbology,
+    /// Rings drawn when there is no sector file.
     pub range_ring: Color,
-    pub target: Color,
-    pub target_assumed: Color,
-    pub target_pending: Color,
-    pub history: Color,
-    pub font_size: f32,
-    pub label_font_size: f32,
-    /// Length of the velocity vector, in minutes of flight.
-    pub vector_minutes: f64,
-    /// Fix and navaid names appear above this zoom level.
+    /// Without a display definition, point names appear above this zoom.
     pub fix_names_min_px_per_nm: f64,
 }
 
@@ -46,58 +30,98 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             scale: 1.0,
-            background: [0, 0, 0],
-            geo: [70, 82, 92],
-            boundary: [58, 96, 128],
-            procedure: [84, 84, 60],
-            runway: [200, 200, 200],
-            region: [48, 52, 56],
-            fix: [96, 104, 112],
-            fix_name: [96, 104, 112],
-            navaid: [96, 104, 112],
-            navaid_name: [96, 104, 112],
-            airport: [120, 128, 136],
-            airport_name: [120, 128, 136],
-            label: [120, 128, 136],
+            symbology: Symbology::default(),
             range_ring: [40, 44, 48],
-            target: [110, 200, 120],
-            target_assumed: [240, 240, 240],
-            target_pending: [255, 190, 60],
-            history: [90, 130, 95],
-            font_size: 13.0,
-            label_font_size: 11.0,
-            vector_minutes: 1.0,
             fix_names_min_px_per_nm: 6.0,
         }
     }
 }
 
 impl Style {
-    /// Takes the map colours from EuroScope symbology settings. Entries the
-    /// settings do not have keep their current colour.
     pub fn apply_symbology(&mut self, symbology: &Symbology) {
-        let set = |target: &mut Color, group: &str, item: &str| {
-            if let Some(c) = symbology.color(group, item) {
-                *target = c;
-            }
-        };
-        set(&mut self.geo, "Geo", "line");
-        set(&mut self.boundary, "ARTCC boundary", "line");
-        set(&mut self.procedure, "Sids", "line");
-        set(&mut self.runway, "Runways", "centerline");
-        set(&mut self.fix, "Fixes", "symbol");
-        set(&mut self.fix_name, "Fixes", "name");
-        set(&mut self.navaid, "VORs", "symbol");
-        set(&mut self.navaid_name, "VORs", "name");
-        set(&mut self.airport, "Airports", "symbol");
-        set(&mut self.airport_name, "Airports", "name");
-        set(&mut self.label, "Other", "freetext");
+        self.symbology = symbology.clone();
+    }
+
+    /// Style of a symbology element, or a neutral default.
+    pub fn element(&self, group: &str, item: &str) -> ElementStyle {
+        self.symbology
+            .element(group, item)
+            .unwrap_or_else(|| default_element(group, item))
+    }
+
+    /// The radar background: the inactive sector colour.
+    pub fn background(&self) -> Color {
+        self.symbology
+            .color("Sector", "inactive sector background")
+            .unwrap_or([0, 0, 0])
+    }
+
+    fn symbol(&self, n: u32) -> &[SymbolCmd] {
+        self.symbology.symbol(n).unwrap_or(match n {
+            SYMBOL_AIRPORT => &DEFAULT_AIRPORT,
+            SYMBOL_NDB => &DEFAULT_NDB,
+            SYMBOL_VOR => &DEFAULT_VOR,
+            _ => &DEFAULT_FIX,
+        })
     }
 }
+
+/// Used when no symbology file is loaded.
+fn default_element(group: &str, item: &str) -> ElementStyle {
+    let g = group.to_ascii_lowercase();
+    let color = match (g.as_str(), item) {
+        ("geo", _) => [70, 82, 92],
+        (g, _) if g.contains("artcc") => [58, 96, 128],
+        ("sids" | "stars", _) => [84, 84, 60],
+        ("runways", _) => [200, 200, 200],
+        ("airports", _) | ("other", _) => [120, 128, 136],
+        _ => [96, 104, 112],
+    };
+    ElementStyle {
+        color,
+        size: if item == "name" || item == "freetext" {
+            3.0
+        } else {
+            1.0
+        },
+        pen_style: 0,
+        weight: 0,
+        align: 7,
+    }
+}
+
+const DEFAULT_FIX: [SymbolCmd; 5] = [
+    SymbolCmd::MoveTo(0, -3),
+    SymbolCmd::LineTo(3, 0),
+    SymbolCmd::LineTo(0, 3),
+    SymbolCmd::LineTo(-3, 0),
+    SymbolCmd::LineTo(0, -3),
+];
+const DEFAULT_VOR: [SymbolCmd; 5] = [
+    SymbolCmd::MoveTo(-3, -3),
+    SymbolCmd::LineTo(3, -3),
+    SymbolCmd::LineTo(3, 3),
+    SymbolCmd::LineTo(-3, 3),
+    SymbolCmd::LineTo(-3, -3),
+];
+const DEFAULT_NDB: [SymbolCmd; 4] = [
+    SymbolCmd::MoveTo(0, -3),
+    SymbolCmd::LineTo(0, 4),
+    SymbolCmd::MoveTo(-3, 0),
+    SymbolCmd::LineTo(4, 0),
+];
+const DEFAULT_AIRPORT: [SymbolCmd; 5] = [
+    SymbolCmd::MoveTo(-2, -2),
+    SymbolCmd::LineTo(2, -2),
+    SymbolCmd::LineTo(2, 2),
+    SymbolCmd::LineTo(-2, 2),
+    SymbolCmd::LineTo(-2, -2),
+];
 
 struct Batch {
     color: Color,
     width: f32,
+    pen_style: u8,
     /// Segments in projected nautical miles.
     segments: Vec<[f64; 4]>,
 }
@@ -122,9 +146,8 @@ pub struct PreparedSector {
     batches: Vec<Batch>,
     /// With a display definition every chosen name is drawn at any zoom.
     names_always: bool,
-    fixes: Vec<Point>,
-    navaids: Vec<Point>,
-    airports: Vec<Point>,
+    /// Points per symbology group, e.g. `("Fixes", SYMBOL_FIX, points)`.
+    points: Vec<(&'static str, u32, Vec<Point>)>,
     labels: Vec<(Point, Option<Color>)>,
 }
 
@@ -149,35 +172,37 @@ impl PreparedSector {
 
         // One batch per distinct colour and width keeps draw calls low even
         // for sector files with hundreds of thousands of segments.
-        let mut batches: BTreeMap<(u8, Color), Vec<[f64; 4]>> = BTreeMap::new();
-        let mut add = |order: u8, color: Color, a: LatLon, b: LatLon| {
+        let mut batches: BTreeMap<(u8, Color, u8, u8), Vec<[f64; 4]>> = BTreeMap::new();
+        let mut add = |order: u8, pen: ElementStyle, color: Color, a: LatLon, b: LatLon| {
             let (x1, y1) = projection.project(a);
             let (x2, y2) = projection.project(b);
             batches
-                .entry((order, color))
+                .entry((order, color, pen.pen_style, pen.weight))
                 .or_default()
                 .push([x1, y1, x2, y2]);
         };
         for group in &sector.lines {
-            let (order, default, element) = match group.kind {
-                LineKind::Geo => (0, style.geo, Element::Geo),
-                LineKind::Sid => (1, style.procedure, Element::Sid),
-                LineKind::Star => (1, style.procedure, Element::Star),
-                LineKind::Artcc => (2, style.boundary, Element::Artcc),
-                LineKind::ArtccHigh => (2, style.boundary, Element::ArtccHigh),
-                LineKind::ArtccLow => (2, style.boundary, Element::ArtccLow),
+            let (order, symbology_group, element) = match group.kind {
+                LineKind::Geo => (0, "Geo", Element::Geo),
+                LineKind::Sid => (1, "Sids", Element::Sid),
+                LineKind::Star => (1, "Stars", Element::Star),
+                LineKind::Artcc => (2, "ARTCC boundary", Element::Artcc),
+                LineKind::ArtccHigh => (2, "ARTCC high boundary", Element::ArtccHigh),
+                LineKind::ArtccLow => (2, "ARTCC low boundary", Element::ArtccLow),
             };
             if !shows(element, &group.name, "") {
                 continue;
             }
+            let pen = style.element(symbology_group, "line");
             for s in &group.segments {
-                add(order, s.color.unwrap_or(default), s.a, s.b);
+                add(order, pen, s.color.unwrap_or(pen.color), s.a, s.b);
             }
         }
+        let runway = style.element("Runways", "centerline");
         for r in &sector.runways {
             let name = format!("{} {}-{}", r.airport, r.ident_a, r.ident_b);
             if shows(Element::Runway, &name, "centerline") {
-                add(3, style.runway, r.a, r.b);
+                add(3, runway, runway.color, r.a, r.b);
             }
         }
 
@@ -186,7 +211,7 @@ impl PreparedSector {
             .iter()
             .filter(|r| r.points.len() >= 3 && shows(Element::Region, &r.name, "polygon"))
             .map(|r| Fill {
-                color: r.color.unwrap_or(style.region),
+                color: r.color.unwrap_or([48, 52, 56]),
                 points: r.points.iter().map(|p| projection.project(*p)).collect(),
             })
             .collect();
@@ -235,22 +260,28 @@ impl PreparedSector {
                     .map(|t| (text(&t.text, t.pos), None)),
             );
         }
-        let mut navaids = points(&sector.vors, Element::Vor);
-        navaids.extend(points(&sector.ndbs, Element::Ndb));
         Self {
             fills,
             names_always: asr.is_some(),
             batches: batches
                 .into_iter()
-                .map(|((order, color), segments)| Batch {
+                .map(|((_, color, pen_style, weight), segments)| Batch {
                     color,
-                    width: if order == 3 { 1.5 } else { 1.0 },
+                    width: weight.max(1) as f32,
+                    pen_style,
                     segments,
                 })
                 .collect(),
-            fixes: points(&sector.fixes, Element::Fix),
-            navaids,
-            airports: points(&sector.airports, Element::Airport),
+            points: vec![
+                (
+                    "Airports",
+                    SYMBOL_AIRPORT,
+                    points(&sector.airports, Element::Airport),
+                ),
+                ("Fixes", SYMBOL_FIX, points(&sector.fixes, Element::Fix)),
+                ("VORs", SYMBOL_VOR, points(&sector.vors, Element::Vor)),
+                ("NDBs", SYMBOL_NDB, points(&sector.ndbs, Element::Ndb)),
+            ],
             labels,
         }
     }
@@ -281,7 +312,7 @@ pub fn build(
 /// The map: sector file, or range rings without one.
 pub fn build_map(sector: Option<&PreparedSector>, view: &View, style: &Style) -> DisplayList {
     let mut list = DisplayList {
-        background: style.background,
+        background: style.background(),
         items: Vec::new(),
     };
     let bounds = Bounds::new(view, 64.0 * style.scale);
@@ -335,94 +366,102 @@ fn draw_sector(
                 segments,
                 color: batch.color,
                 width: batch.width * s,
+                pen_style: batch.pen_style,
             });
         }
     }
 
     let show_names = sector.names_always || view.px_per_nm >= style.fix_names_min_px_per_nm;
-    let label_size = style.label_font_size * s;
-    let name = |list: &mut DisplayList, text: &str, x: f32, y: f32, color: Color| {
-        list.items.push(Item::Text {
-            x: x + 6.0 * s,
-            y: y - label_size / 2.0,
-            text: text.to_owned(),
-            size: label_size,
-            face: Face::EuroScope,
-            color,
-        });
-    };
-
-    if show_names {
-        for p in &sector.fixes {
+    for (group, symbol_number, points) in &sector.points {
+        let symbol = style.element(group, "symbol");
+        let name = style.element(group, "name");
+        let cmds = style.symbol(*symbol_number);
+        for p in points {
             let (x, y) = view.to_screen(p.x, p.y);
-            if bounds.contains(x, y) {
-                if p.symbol {
-                    let r = 3.0 * s;
-                    list.items.push(Item::Polygon {
-                        points: vec![[x, y - r], [x + r, y + r * 0.8], [x - r, y + r * 0.8]],
-                        color: style.fix,
-                        width: s,
-                    });
-                }
-                if p.label {
-                    name(list, &p.name, x, y, style.fix_name);
-                }
+            if !bounds.contains(x, y) {
+                continue;
             }
-        }
-    }
-    for p in &sector.navaids {
-        let (x, y) = view.to_screen(p.x, p.y);
-        if bounds.contains(x, y) {
+            let at = (x.round() as i32, y.round() as i32);
             if p.symbol {
-                let r = 3.5 * s;
-                list.items.push(Item::Polygon {
-                    points: vec![
-                        [x - r, y - r],
-                        [x + r, y - r],
-                        [x + r, y + r],
-                        [x - r, y + r],
-                    ],
-                    color: style.navaid,
-                    width: s,
+                draw_symbol(list, cmds, at, symbol.size * s, symbol.color);
+            }
+            if p.label && (show_names || *group == "Airports") {
+                // Names sit right of the symbol, centred on it.
+                let cell = name.text_cell() * s;
+                list.items.push(Item::Text {
+                    x: (at.0 as f32 + 5.0 * s).round(),
+                    y: (at.1 as f32 - cell / 2.0).round(),
+                    text: p.name.clone(),
+                    size: cell,
+                    face: Face::EuroScope,
+                    color: name.color,
                 });
-            }
-            if show_names && p.label {
-                name(list, &p.name, x, y, style.navaid_name);
-            }
-        }
-    }
-    for p in &sector.airports {
-        let (x, y) = view.to_screen(p.x, p.y);
-        if bounds.contains(x, y) {
-            if p.symbol {
-                list.items.push(Item::Circle {
-                    cx: x,
-                    cy: y,
-                    radius: 3.0 * s,
-                    color: style.airport,
-                    stroke: Some(s),
-                });
-            }
-            if p.label {
-                name(list, &p.name, x, y, style.airport_name);
             }
         }
     }
     if show_names {
+        let text = style.element("Other", "freetext");
+        let cell = text.text_cell() * s;
         for (p, color) in &sector.labels {
             let (x, y) = view.to_screen(p.x, p.y);
             if bounds.contains(x, y) {
                 list.items.push(Item::Text {
-                    x,
-                    y,
+                    x: x.round(),
+                    y: y.round(),
                     text: p.name.clone(),
-                    size: label_size,
+                    size: cell,
                     face: Face::EuroScope,
-                    color: color.unwrap_or(style.label),
+                    color: color.unwrap_or(text.color),
                 });
             }
         }
     }
+}
+
+/// Draws a symbology symbol centred at `at`, scaled by `scale`.
+fn draw_symbol(
+    list: &mut DisplayList,
+    cmds: &[SymbolCmd],
+    at: (i32, i32),
+    scale: f32,
+    color: Color,
+) {
+    let k = |v: i32| (v as f32 * scale).round() as i32;
+    let mut path: Vec<[i32; 2]> = Vec::new();
+    let flush = |path: &mut Vec<[i32; 2]>, list: &mut DisplayList| {
+        if path.len() > 1 {
+            list.items.push(Item::Pen {
+                points: std::mem::take(path),
+                closed: false,
+                color,
+            });
+        }
+        path.clear();
+    };
+    for cmd in cmds {
+        match *cmd {
+            SymbolCmd::MoveTo(x, y) => {
+                flush(&mut path, list);
+                path.push([at.0 + k(x), at.1 + k(y)]);
+            }
+            SymbolCmd::LineTo(x, y) => {
+                if path.is_empty() {
+                    path.push([at.0, at.1]);
+                }
+                path.push([at.0 + k(x), at.1 + k(y)]);
+            }
+            SymbolCmd::SetPixel(x, y) => {
+                let (px, py) = (at.0 + k(x), at.1 + k(y));
+                let size = k(1).max(1);
+                list.items.push(Item::Rect {
+                    rect: [px, py, px + size, py + size],
+                    color,
+                    filled: true,
+                });
+            }
+        }
+    }
+    flush(&mut path, list);
 }
 
 /// Without sector data, rings around the projection centre give some sense
@@ -589,11 +628,11 @@ mod tests {
                 _ => 0,
             })
             .sum();
-        // One fix symbol: the triangle for BBBBB.
+        // One fix symbol, for BBBBB.
         let symbols = list
             .items
             .iter()
-            .filter(|i| matches!(i, Item::Polygon { .. }))
+            .filter(|i| matches!(i, Item::Pen { .. }))
             .count();
         assert_eq!((fills, segments, symbols), (1, 1, 1));
         assert_eq!(list.texts().collect::<Vec<_>>(), ["AAAAA", "11B"]);

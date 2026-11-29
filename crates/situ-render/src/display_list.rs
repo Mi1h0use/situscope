@@ -12,11 +12,14 @@ pub type Color = [u8; 3];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// Unconnected line segments `[x1, y1, x2, y2]` sharing one style.
+    /// Unconnected line segments `[x1, y1, x2, y2]` sharing one GDI pen:
+    /// aliased, `width` pixels wide, with `pen_style` as in GDI (0 solid,
+    /// 1 dash, 2 dot, 3 dash-dot, 4 dash-dot-dot; one-pixel pens only).
     Lines {
         segments: Vec<[f32; 4]>,
         color: Color,
         width: f32,
+        pen_style: u8,
     },
     /// A circle; `stroke` is the outline width, or `None` for a filled disc.
     Circle {
@@ -26,7 +29,7 @@ pub enum Item {
         color: Color,
         stroke: Option<f32>,
     },
-    /// A filled polygon through `points`.
+    /// A filled polygon through `points`, aliased like a GDI polygon.
     Fill { points: Vec<[f32; 2]>, color: Color },
     /// A closed outline through `points`.
     Polygon {

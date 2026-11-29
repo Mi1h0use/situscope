@@ -48,14 +48,24 @@ impl Rasterizer {
                     segments,
                     color,
                     width,
+                    pen_style,
                 } => {
-                    let mut pb = PathBuilder::new();
-                    for [x1, y1, x2, y2] in segments {
-                        pb.move_to(*x1, *y1);
-                        pb.line_to(*x2, *y2);
-                    }
-                    if let Some(path) = pb.finish() {
-                        stroke(&mut pixmap, &path, *color, *width);
+                    if *width <= 1.5 {
+                        let pattern = gdi_pattern(*pen_style);
+                        for [x1, y1, x2, y2] in segments {
+                            let a = [x1.round() as i32, y1.round() as i32];
+                            let b = [x2.round() as i32, y2.round() as i32];
+                            gdi_line_styled(&mut pixmap, a, b, *color, pattern);
+                        }
+                    } else {
+                        let mut pb = PathBuilder::new();
+                        for [x1, y1, x2, y2] in segments {
+                            pb.move_to(*x1, *y1);
+                            pb.line_to(*x2, *y2);
+                        }
+                        if let Some(path) = pb.finish() {
+                            stroke_aliased(&mut pixmap, &path, *color, *width);
+                        }
                     }
                 }
                 Item::Circle {
@@ -90,9 +100,11 @@ impl Rasterizer {
                     }
                     pb.close();
                     if let Some(path) = pb.finish() {
+                        let mut paint = paint(*color);
+                        paint.anti_alias = false;
                         pixmap.fill_path(
                             &path,
-                            &paint(*color),
+                            &paint,
                             FillRule::EvenOdd,
                             Transform::identity(),
                             None,
@@ -282,8 +294,51 @@ fn fill_pixels(pixmap: &mut Pixmap, l: i32, t: i32, r: i32, b: i32, color: Color
     }
 }
 
+/// On/off run lengths in pixels of GDI's cosmetic pen styles; empty for a
+/// solid pen.
+fn gdi_pattern(pen_style: u8) -> &'static [u32] {
+    match pen_style {
+        1 => &[18, 6],
+        2 => &[3, 3],
+        3 => &[9, 6, 3, 6],
+        4 => &[9, 3, 3, 3, 3, 3],
+        _ => &[],
+    }
+}
+
+/// [`gdi_line`] with a dash pattern. Each line starts the pattern afresh.
+fn gdi_line_styled(pixmap: &mut Pixmap, a: [i32; 2], b: [i32; 2], color: Color, pattern: &[u32]) {
+    if pattern.is_empty() {
+        gdi_line(pixmap, a, b, color);
+        return;
+    }
+    let period: u32 = pattern.iter().sum();
+    let mut step = 0u32;
+    walk_line(a, b, |x, y| {
+        let mut t = step % period;
+        let mut on = true;
+        for run in pattern {
+            if t < *run {
+                break;
+            }
+            t -= run;
+            on = !on;
+        }
+        if on {
+            put(pixmap, x, y, color);
+        }
+        step += 1;
+    });
+}
+
 /// GDI `LineTo` with a one-pixel pen: Bresenham, end point excluded.
-fn gdi_line(pixmap: &mut Pixmap, [x0, y0]: [i32; 2], [x1, y1]: [i32; 2], color: Color) {
+fn gdi_line(pixmap: &mut Pixmap, a: [i32; 2], b: [i32; 2], color: Color) {
+    walk_line(a, b, |x, y| put(pixmap, x, y, color));
+}
+
+/// Visits the pixels of a line, end point excluded, skipping the parts off
+/// a 32768-pixel square.
+fn walk_line([x0, y0]: [i32; 2], [x1, y1]: [i32; 2], mut visit: impl FnMut(i32, i32)) {
     // Lines far off screen would take forever to walk; such lines are
     // clipped by the caller's culling in practice, so skip them here.
     let limit = 1 << 15;
@@ -294,7 +349,7 @@ fn gdi_line(pixmap: &mut Pixmap, [x0, y0]: [i32; 2], [x1, y1]: [i32; 2], color: 
     let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
     let (mut x, mut y, mut err) = (x0, y0, dx + dy);
     while (x, y) != (x1, y1) {
-        put(pixmap, x, y, color);
+        visit(x, y);
         let e2 = 2 * err;
         if e2 >= dy {
             err += dy;
@@ -341,6 +396,18 @@ fn paint(color: Color) -> Paint<'static> {
     paint
 }
 
+fn stroke_aliased(pixmap: &mut Pixmap, path: &tiny_skia::Path, color: Color, width: f32) {
+    let stroke = Stroke {
+        width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    let mut paint = paint(color);
+    paint.anti_alias = false;
+    pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), None);
+}
+
 fn stroke(pixmap: &mut Pixmap, path: &tiny_skia::Path, color: Color, width: f32) {
     let stroke = Stroke {
         width: width.max(0.5),
@@ -362,9 +429,16 @@ mod tests {
             background: [10, 20, 30],
             items: vec![
                 Item::Lines {
-                    segments: vec![[0.0, 10.5, 100.0, 10.5]],
+                    segments: vec![[0.0, 10.0, 100.0, 10.0]],
                     color: [255, 0, 0],
                     width: 1.0,
+                    pen_style: 0,
+                },
+                Item::Lines {
+                    segments: vec![[0.0, 20.0, 12.0, 20.0]],
+                    color: [0, 255, 0],
+                    width: 1.0,
+                    pen_style: 2,
                 },
                 Item::Text {
                     x: 5.0,
@@ -407,6 +481,9 @@ mod tests {
         };
         assert_eq!(px(99, 0), [10, 20, 30, 255]);
         assert_eq!(px(50, 10), [255, 0, 0, 255]);
+        // Dotted pen: three on, three off.
+        let dots: Vec<u8> = (0..12).map(|x| px(x, 20)[1]).collect();
+        assert_eq!(dots, [255, 255, 255, 20, 20, 20, 255, 255, 255, 20, 20, 20]);
         let lit = (30..48)
             .flat_map(|y| (5..75).map(move |x| (x, y)))
             .filter(|&(x, y)| px(x, y)[0] > 200)
