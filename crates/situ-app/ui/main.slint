@@ -20,6 +20,17 @@ export component MainWindow inherits Window {
     out property <length> scope-width: area.width;
     out property <length> scope-height: area.height;
 
+    // The aircraft menu. A stand-in until the real display menus exist.
+    in property <string> menu-callsign;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in property <bool> menu-mine;
+    in property <bool> menu-offered;
+    in property <bool> menu-untracked;
+    in-out property <string> menu-cleared;
+    in-out property <string> menu-scratchpad;
+    in-out property <string> menu-handoff-to;
+
     callback drag-started(x: length, y: length);
     callback dragged(x: length, y: length);
     callback zoomed(x: length, y: length, delta: float);
@@ -27,6 +38,15 @@ export component MainWindow inherits Window {
     callback demo-requested();
     callback asr-selected(index: int);
     callback filter-changed(low: string, high: string);
+    callback pressed(x: length, y: length);
+    callback released(x: length, y: length);
+    callback menu-requested(x: length, y: length);
+    // One of: track, release, accept, refuse, handoff, cleared, scratchpad.
+    callback menu-action(action: string);
+
+    public function show-menu() {
+        menu.show();
+    }
 
     VerticalLayout {
         spacing: 0;
@@ -101,6 +121,15 @@ export component MainWindow inherits Window {
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     root.drag-started(self.mouse-x, self.mouse-y);
+                    root.pressed(self.mouse-x, self.mouse-y);
+                }
+                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                    root.released(self.mouse-x, self.mouse-y);
+                }
+                // On release, like other context menus: opened on press, the
+                // popup would not get the clicks while this area holds the grab.
+                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                    root.menu-requested(self.mouse-x, self.mouse-y);
                 }
             }
             moved => {
@@ -111,6 +140,83 @@ export component MainWindow inherits Window {
             scroll-event(event) => {
                 root.zoomed(self.mouse-x, self.mouse-y, event.delta-y / 1px);
                 return accept;
+            }
+
+            menu := PopupWindow {
+                x: root.menu-x;
+                y: root.menu-y;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+                Rectangle {
+                    background: #202428;
+                    border-width: 1px;
+                    border-color: #50565c;
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        Text {
+                            text: root.menu-callsign;
+                            color: #f0f0f0;
+                            font-weight: 700;
+                        }
+                        if root.menu-untracked: Button {
+                            text: "Assume";
+                            clicked => { root.menu-action("track"); menu.close(); }
+                        }
+                        if root.menu-mine: Button {
+                            text: "Release";
+                            clicked => { root.menu-action("release"); menu.close(); }
+                        }
+                        if root.menu-offered: Button {
+                            text: "Accept handoff";
+                            clicked => { root.menu-action("accept"); menu.close(); }
+                        }
+                        if root.menu-offered: Button {
+                            text: "Refuse handoff";
+                            clicked => { root.menu-action("refuse"); menu.close(); }
+                        }
+                        if root.menu-mine: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Hand off to";
+                                color: #c8ccd0;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                width: 100px;
+                                text <=> root.menu-handoff-to;
+                                placeholder-text: "callsign";
+                                accepted => { root.menu-action("handoff"); menu.close(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Cleared alt";
+                                color: #c8ccd0;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                width: 64px;
+                                text <=> root.menu-cleared;
+                                placeholder-text: "level";
+                                accepted => { root.menu-action("cleared"); menu.close(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Scratchpad";
+                                color: #c8ccd0;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                width: 100px;
+                                text <=> root.menu-scratchpad;
+                                accepted => { root.menu-action("scratchpad"); menu.close(); }
+                            }
+                        }
+                    }
+                }
             }
         }
 

@@ -6,6 +6,7 @@
 mod source;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,8 +17,11 @@ use situ_core::geo::{LatLon, Projection, View};
 use situ_core::sector::SectorData;
 use situ_core::store::TrafficStore;
 use situ_core::symbology::Symbology;
-use situ_proto::{ServerMessage, DEFAULT_PORT};
-use situ_render::{AltitudeFilter, PreparedSector, Rasterizer, Style};
+use situ_proto::{
+    AircraftCommand, ClientMessage, CommandResult, FlightPlanState, Handoff, HandoffAction,
+    ServerMessage, SetClearedAltitude, SetScratchpad, DEFAULT_PORT,
+};
+use situ_render::{AltitudeFilter, Hit, PreparedSector, Rasterizer, Style};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
@@ -53,6 +57,8 @@ ENVIRONMENT:
 const DEFAULT_CENTER: LatLon = LatLon::new(45.4706, -73.7408);
 const DEFAULT_PX_PER_NM: f64 = 4.0;
 const DEMO_COUNT: usize = 60;
+/// A press that moves less than this, in physical pixels, is a click.
+const CLICK_SLOP_PX: f64 = 4.0;
 
 struct Options {
     source: SourceSpec,
@@ -176,6 +182,15 @@ struct App {
     /// The centre follows the traffic until the user or a sector file fixes it.
     auto_center: bool,
     last_drag: Option<(f64, f64)>,
+    /// Where the left button went down, in physical pixels.
+    press: Option<(f64, f64)>,
+    /// The aircraft the menu is open for.
+    menu_callsign: String,
+    next_command_id: u64,
+    /// What each unanswered command was, for error messages.
+    pending: HashMap<u64, String>,
+    /// Outcome of the last failed command, until the next one succeeds.
+    command_notice: String,
     dirty: bool,
     started: Instant,
 }
@@ -250,6 +265,8 @@ impl App {
         // Dropping the old source stops its thread; anything it still had
         // queued is discarded along with its channel.
         self.source = source::spawn(spec);
+        self.pending.clear();
+        self.command_notice.clear();
         self.store.clear();
         self.connected = false;
         self.source_status.clear();
@@ -270,6 +287,10 @@ impl App {
                     self.dirty = true;
                 }
                 SourceEvent::Message(msg) => {
+                    if let ServerMessage::Result(result) = &*msg {
+                        self.on_result(result);
+                        continue;
+                    }
                     let synced = matches!(*msg, ServerMessage::Synced);
                     self.dirty |= self.store.apply(*msg, now);
                     if synced && self.auto_center {
@@ -279,6 +300,160 @@ impl App {
             }
         }
         self.dirty |= self.store.expire(now);
+    }
+
+    /// Sends a command made by `make` from a fresh id. `what` describes it
+    /// in error messages.
+    fn command(&mut self, what: String, make: impl FnOnce(u64) -> ClientMessage) {
+        if !self.store.accepts_commands() {
+            self.command_notice = format!("{what}: this source does not take commands");
+            self.dirty = true;
+            return;
+        }
+        self.next_command_id += 1;
+        let id = self.next_command_id;
+        self.pending.insert(id, what);
+        self.source.send(make(id));
+    }
+
+    fn on_result(&mut self, result: &CommandResult) {
+        let what = self.pending.remove(&result.id).unwrap_or_default();
+        if result.ok {
+            self.command_notice.clear();
+        } else {
+            let why = if result.message.is_empty() {
+                "refused"
+            } else {
+                &result.message
+            };
+            self.command_notice = format!("{what}: {why}");
+        }
+        self.dirty = true;
+    }
+
+    fn hit(&self, x: f64, y: f64) -> Option<Hit> {
+        situ_render::scope::hit_test(
+            &self.store,
+            &self.projection,
+            &self.view,
+            &self.style,
+            self.filter,
+            x as f32,
+            y as f32,
+        )
+    }
+
+    fn select(&mut self, callsign: &str) {
+        let callsign = callsign.to_owned();
+        self.command(format!("Select {callsign}"), |id| {
+            ClientMessage::Select(AircraftCommand { id, callsign })
+        });
+    }
+
+    /// Carries out a choice from the aircraft menu.
+    fn menu_action(&mut self, action: &str, ui: &MainWindow) {
+        let callsign = self.menu_callsign.clone();
+        if callsign.is_empty() {
+            return;
+        }
+        let aircraft = |id| AircraftCommand {
+            id,
+            callsign: callsign.clone(),
+        };
+        let handoff = |id, action, to: String| {
+            ClientMessage::Handoff(Handoff {
+                id,
+                callsign: callsign.clone(),
+                action,
+                to,
+            })
+        };
+        match action {
+            "track" => self.command(format!("Assume {callsign}"), |id| {
+                ClientMessage::Track(aircraft(id))
+            }),
+            "release" => self.command(format!("Release {callsign}"), |id| {
+                ClientMessage::Release(aircraft(id))
+            }),
+            "accept" => self.command(format!("Accept {callsign}"), |id| {
+                handoff(id, HandoffAction::Accept, String::new())
+            }),
+            "refuse" => self.command(format!("Refuse {callsign}"), |id| {
+                handoff(id, HandoffAction::Refuse, String::new())
+            }),
+            "handoff" => {
+                let to = ui.get_menu_handoff_to().trim().to_uppercase();
+                self.command(format!("Hand off {callsign} to {to}"), |id| {
+                    handoff(id, HandoffAction::Initiate, to)
+                });
+            }
+            "cleared" => {
+                // Typed in hundreds of feet; empty clears it.
+                let text = ui.get_menu_cleared();
+                let text = text.trim();
+                let altitude_ft = if text.is_empty() {
+                    Some(0)
+                } else {
+                    text.parse::<i32>()
+                        .ok()
+                        .filter(|v| (1..=999).contains(v))
+                        .map(|v| v * 100)
+                };
+                let Some(altitude_ft) = altitude_ft else {
+                    self.command_notice = format!("{text} is not a level");
+                    self.dirty = true;
+                    return;
+                };
+                self.command(format!("Cleared altitude of {callsign}"), |id| {
+                    ClientMessage::SetClearedAltitude(SetClearedAltitude {
+                        id,
+                        callsign: callsign.clone(),
+                        altitude_ft,
+                    })
+                });
+            }
+            "scratchpad" => {
+                let text = ui.get_menu_scratchpad().trim().to_owned();
+                self.command(format!("Scratchpad of {callsign}"), |id| {
+                    ClientMessage::SetScratchpad(SetScratchpad {
+                        id,
+                        callsign: callsign.clone(),
+                        text,
+                    })
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Fills in the aircraft menu for `callsign`. Returns false if the
+    /// aircraft is unknown.
+    fn prepare_menu(&mut self, callsign: &str, ui: &MainWindow) -> bool {
+        let Some(track) = self.store.track(callsign) else {
+            return false;
+        };
+        let fp = track.flight_plan.as_ref();
+        let me = self.store.source().map(|s| s.callsign.as_str());
+        let mine = fp.is_some_and(|f| {
+            f.state == FlightPlanState::Assumed
+                || f.state == FlightPlanState::TransferFromMe
+                || (!f.tracking_controller.is_empty() && Some(f.tracking_controller.as_str()) == me)
+        });
+        let untracked = fp.is_none_or(|f| f.tracking_controller.is_empty());
+        let offered = fp.is_some_and(|f| f.state == FlightPlanState::TransferToMe);
+        ui.set_menu_callsign(callsign.into());
+        ui.set_menu_mine(mine);
+        ui.set_menu_untracked(untracked && !mine);
+        ui.set_menu_offered(offered);
+        let cleared = fp
+            .map(|f| f.cleared_altitude_ft)
+            .filter(|&c| c > situ_proto::CLEARED_VISUAL)
+            .map_or(String::new(), |c| format!("{:03}", c / 100));
+        ui.set_menu_cleared(cleared.into());
+        ui.set_menu_scratchpad(fp.map_or("", |f| f.scratchpad.as_str()).into());
+        ui.set_menu_handoff_to(SharedString::new());
+        self.menu_callsign = callsign.to_owned();
+        true
     }
 
     fn center_on_traffic(&mut self) {
@@ -306,6 +481,9 @@ impl App {
         parts.push(format!("{across:.0} nm across"));
         if !self.notice.is_empty() {
             parts.push(self.notice.clone());
+        }
+        if !self.command_notice.is_empty() {
+            parts.push(self.command_notice.clone());
         }
         parts.retain(|p| !p.is_empty());
         parts.join("  ·  ")
@@ -425,6 +603,11 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         connected: false,
         auto_center: fixed_center.is_none(),
         last_drag: None,
+        press: None,
+        menu_callsign: String::new(),
+        next_command_id: 0,
+        pending: HashMap::new(),
+        command_notice: String::new(),
         dirty: true,
         started: Instant::now(),
     }));
@@ -477,6 +660,56 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 app.auto_center = false;
                 app.dirty = true;
             }
+        }
+    });
+    ui.on_pressed({
+        let (app, scale) = (app.clone(), scale.clone());
+        move |x, y| {
+            let s = scale();
+            app.borrow_mut().press = Some((x as f64 * s, y as f64 * s));
+        }
+    });
+    ui.on_released({
+        let (app, scale) = (app.clone(), scale.clone());
+        move |x, y| {
+            let s = scale();
+            let (x, y) = (x as f64 * s, y as f64 * s);
+            let mut app = app.borrow_mut();
+            let Some((px, py)) = app.press.take() else {
+                return;
+            };
+            if (x - px).hypot(y - py) > CLICK_SLOP_PX {
+                return;
+            }
+            if let Some(hit) = app.hit(x, y) {
+                app.select(hit.callsign());
+            }
+        }
+    });
+    ui.on_menu_requested({
+        let (app, scale) = (app.clone(), scale.clone());
+        let weak = ui.as_weak();
+        move |x, y| {
+            let Some(ui) = weak.upgrade() else { return };
+            let s = scale();
+            let mut app = app.borrow_mut();
+            let Some(hit) = app.hit(x as f64 * s, y as f64 * s) else {
+                return;
+            };
+            if app.prepare_menu(hit.callsign(), &ui) {
+                ui.set_menu_x(x);
+                ui.set_menu_y(y);
+                drop(app);
+                ui.invoke_show_menu();
+            }
+        }
+    });
+    ui.on_menu_action({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |action| {
+            let Some(ui) = weak.upgrade() else { return };
+            app.borrow_mut().menu_action(&action, &ui);
         }
     });
     ui.on_zoomed({

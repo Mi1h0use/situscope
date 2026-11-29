@@ -4,8 +4,9 @@ A EuroScope plugin with its own native display, aimed at members of VATCAN.
 A bridge plugin inside EuroScope streams traffic to a separate scope
 application that runs on Windows, macOS and Linux.
 
-**Status: early and read-only.** You can look, pan and zoom; the look is a
-placeholder.
+**Status: early.** You can look, pan and zoom, select an aircraft, and
+assume, release, hand off, and set the cleared level and scratchpad from a
+right-click menu. The look and the menu are placeholders.
 
 ## Try it without EuroScope
 
@@ -15,7 +16,8 @@ Install [Rust](https://rustup.rs), then:
 cargo run --release -p situ-app -- --demo --sector tests/fixtures/demo.sct
 ```
 
-Drag to pan, scroll to zoom. On Linux, first install
+Drag to pan, scroll to zoom, click a target to select it, right-click it for
+its menu. On Linux, first install
 `libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0`.
 
 ## Use it with EuroScope
@@ -39,6 +41,8 @@ this in EuroScope:
 
 and start the display with
 `--connect <euroscope-machine>:47810 --token choose-a-secret`.
+
+`.situ readonly on` stops displays from changing anything in EuroScope.
 
 ## Build the plugin (Windows)
 

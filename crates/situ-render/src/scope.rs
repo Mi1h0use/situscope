@@ -329,15 +329,7 @@ pub fn build_filtered(
 
     // Symbols first, then tags, so a tag is never hidden under a neighbour's
     // symbol or history trail.
-    let visible: Vec<(&Track, f32, f32)> = store
-        .tracks()
-        .filter(|track| !filter.hides(track))
-        .filter_map(|track| {
-            let (x, y) = projection.project(track.position()?);
-            let (sx, sy) = view.to_screen(x, y);
-            bounds.contains(sx, sy).then_some((track, sx, sy))
-        })
-        .collect();
+    let visible = visible_tracks(store, projection, view, filter, &bounds);
 
     for &(track, sx, sy) in &visible {
         let color = track_color(track, style);
@@ -378,27 +370,38 @@ pub fn build_filtered(
             color,
             width: 1.5 * s,
         });
+
+        if store.asel() == Some(track.callsign.as_str()) {
+            let r = ASEL_BOX * s;
+            list.items.push(Item::Polygon {
+                points: vec![
+                    [sx - r, sy - r],
+                    [sx + r, sy - r],
+                    [sx + r, sy + r],
+                    [sx - r, sy + r],
+                ],
+                color,
+                width: s,
+            });
+        }
     }
 
-    let line_height = (style.font_size * 1.2 * s).round();
     for &(track, sx, sy) in &visible {
         let lines = tag_lines(track, store.transition_altitude_ft());
         if lines.is_empty() {
             continue;
         }
         let color = track_color(track, style);
-        let tag_x = sx + 16.0 * s;
-        let tag_bottom = sy - 12.0 * s;
-        let tag_top = tag_bottom - line_height * lines.len() as f32;
+        let tag = TagBox::new(sx, sy, &lines, style);
         list.items.push(Item::Lines {
-            segments: vec![[sx + 5.0 * s, sy - 4.0 * s, tag_x - 3.0 * s, tag_bottom]],
+            segments: vec![[sx + 5.0 * s, sy - 4.0 * s, tag.x - 3.0 * s, tag.bottom]],
             color,
             width: s,
         });
         for (i, text) in lines.into_iter().enumerate() {
             list.items.push(Item::Text {
-                x: tag_x,
-                y: tag_top + line_height * i as f32,
+                x: tag.x,
+                y: tag.top + tag.line_height * i as f32,
                 text,
                 size: style.font_size * s,
                 color,
@@ -407,6 +410,106 @@ pub fn build_filtered(
     }
 
     list
+}
+
+/// Half the side of the square drawn around the selected aircraft.
+const ASEL_BOX: f32 = 8.0;
+
+/// What a click at a screen position landed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hit {
+    Symbol(String),
+    Tag(String),
+}
+
+impl Hit {
+    pub fn callsign(&self) -> &str {
+        match self {
+            Hit::Symbol(c) | Hit::Tag(c) => c,
+        }
+    }
+}
+
+/// Finds the aircraft drawn at screen position (`x`, `y`), with the same
+/// arguments as [`build_filtered`]. Tags are drawn over symbols, so they win.
+pub fn hit_test(
+    store: &TrafficStore,
+    projection: &Projection,
+    view: &View,
+    style: &Style,
+    filter: AltitudeFilter,
+    x: f32,
+    y: f32,
+) -> Option<Hit> {
+    let s = style.scale;
+    let bounds = Bounds::new(view, 0.0);
+    let visible = visible_tracks(store, projection, view, filter, &bounds);
+    // Later tracks are drawn on top, so look at them first.
+    for &(track, sx, sy) in visible.iter().rev() {
+        let lines = tag_lines(track, store.transition_altitude_ft());
+        if lines.is_empty() {
+            continue;
+        }
+        let tag = TagBox::new(sx, sy, &lines, style);
+        if x >= tag.x - 2.0 * s && x <= tag.right && y >= tag.top && y <= tag.bottom {
+            return Some(Hit::Tag(track.callsign.clone()));
+        }
+    }
+    let reach = ASEL_BOX * s;
+    visible
+        .iter()
+        .rev()
+        .filter(|(_, sx, sy)| (x - sx).abs() <= reach && (y - sy).abs() <= reach)
+        .min_by(|a, b| {
+            let d = |t: &(&Track, f32, f32)| (x - t.1).hypot(y - t.2);
+            d(a).total_cmp(&d(b))
+        })
+        .map(|(track, _, _)| Hit::Symbol(track.callsign.clone()))
+}
+
+fn visible_tracks<'a>(
+    store: &'a TrafficStore,
+    projection: &Projection,
+    view: &View,
+    filter: AltitudeFilter,
+    bounds: &Bounds,
+) -> Vec<(&'a Track, f32, f32)> {
+    store
+        .tracks()
+        .filter(|track| !filter.hides(track))
+        .filter_map(|track| {
+            let (x, y) = projection.project(track.position()?);
+            let (sx, sy) = view.to_screen(x, y);
+            bounds.contains(sx, sy).then_some((track, sx, sy))
+        })
+        .collect()
+}
+
+/// Where a tag sits relative to its symbol, in screen pixels.
+struct TagBox {
+    x: f32,
+    top: f32,
+    bottom: f32,
+    right: f32,
+    line_height: f32,
+}
+
+impl TagBox {
+    fn new(sx: f32, sy: f32, lines: &[String], style: &Style) -> Self {
+        let s = style.scale;
+        let line_height = (style.font_size * 1.2 * s).round();
+        let x = sx + 16.0 * s;
+        let bottom = sy - 12.0 * s;
+        // The tag font is monospaced, about 0.6 em per character.
+        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        Self {
+            x,
+            top: bottom - line_height * lines.len() as f32,
+            bottom,
+            right: x + widest as f32 * style.font_size * 0.6 * s,
+            line_height,
+        }
+    }
 }
 
 fn track_color(track: &Track, style: &Style) -> Color {
@@ -832,5 +935,53 @@ mod tests {
             texts.contains(&"MINE") && !texts.contains(&"LOW"),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn clicks_find_symbols_and_tags() {
+        let store = store_with(&[("ONE", 45.0, -73.0), ("TWO", 45.0, -72.5)]);
+        let projection = Projection::new(CENTER);
+        let view = View::new(800.0, 600.0, 4.0);
+        let style = Style::default();
+        let filter = AltitudeFilter::default();
+        let hit = |x, y| hit_test(&store, &projection, &view, &style, filter, x, y);
+
+        // ONE is in the middle of the scope; its tag is up and to the right.
+        assert_eq!(hit(402.0, 301.0), Some(Hit::Symbol("ONE".into())));
+        assert_eq!(hit(420.0, 280.0), Some(Hit::Tag("ONE".into())));
+        assert_eq!(hit(380.0, 330.0), None);
+        assert_eq!(hit(10.0, 10.0), None);
+        // Hidden by the filter means not clickable either.
+        let high = AltitudeFilter {
+            below_ft: 20000,
+            above_ft: 0,
+        };
+        assert_eq!(
+            hit_test(&store, &projection, &view, &style, high, 402.0, 301.0),
+            None
+        );
+    }
+
+    #[test]
+    fn asel_gets_a_box() {
+        let mut store = store_with(&[("ONE", 45.0, -73.0)]);
+        let projection = Projection::new(CENTER);
+        let view = View::new(800.0, 600.0, 4.0);
+        let style = Style::default();
+        let polygons = |store: &TrafficStore| {
+            build(None, store, &projection, &view, &style)
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::Polygon { .. }))
+                .count()
+        };
+        assert_eq!(polygons(&store), 1);
+        store.apply(
+            ServerMessage::Asel(situ_proto::Asel {
+                callsign: "ONE".into(),
+            }),
+            0.0,
+        );
+        assert_eq!(polygons(&store), 2);
     }
 }

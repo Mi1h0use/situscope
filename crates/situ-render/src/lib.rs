@@ -9,5 +9,5 @@ pub mod scope;
 
 pub use display_list::{Color, DisplayList, Item};
 pub use raster::Rasterizer;
-pub use scope::{AltitudeFilter, PreparedSector, Style};
+pub use scope::{AltitudeFilter, Hit, PreparedSector, Style};
 pub use tiny_skia;
