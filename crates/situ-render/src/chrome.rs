@@ -121,9 +121,10 @@ impl Painter<'_> {
 
 /// Main title text: the plain sans-serif EuroScope uses there.
 const MAIN_FONT: f32 = 21.0;
-/// The small two-line labels such as OPEN / SCT.
-const SMALL_FONT: f32 = 10.0;
-const LABEL_FONT: f32 = 12.0;
+/// The small upper labels such as OPEN or OTHER: 4 px per character.
+const SMALL_FONT: f32 = 7.0;
+/// The bold labels such as SCT, SET or CONNECT: 6 px per character.
+const LABEL_FONT: f32 = 9.0;
 
 /// Draws the title bar across `width` pixels. Returns its active parts.
 pub fn draw_title_bar(
@@ -190,7 +191,7 @@ pub fn draw_title_bar(
     // MENU
     p.pen(&[(2, 3), (21, 3), (21, 9), (2, 9), (2, 3)], TITLE_TEXT);
     p.pen(&[(5, 6), (18, 6)], TITLE_TEXT);
-    p.centred(0, 23, 11, "MENU", Face::EuroScope, SMALL_FONT);
+    p.centred(0, 23, 13, "MENU", Face::EuroScope, SMALL_FONT);
     // Connection
     if info.connected {
         for x in [28, 44] {
@@ -264,13 +265,13 @@ pub fn draw_title_bar(
     );
     p.pen(&[(779, 12), (787, 4)], TITLE_TEXT);
     p.centred(793, 821, y_main, &info.leader, Face::Segoe, MAIN_FONT);
-    p.centred(823, 845, 4, "NM", Face::EuroScopeBold, LABEL_FONT);
+    p.centred(823, 845, 6, "NM", Face::EuroScopeBold, LABEL_FONT);
     // Show leader / STBY / filter toggles.
     p.pen(
         &[(857, 3), (863, 3), (863, 9), (857, 9), (857, 3)],
         TITLE_TEXT,
     );
-    p.centred(871, 893, y_top - 2, "STBY", Face::EuroScope, SMALL_FONT);
+    p.centred(871, 893, y_top, "STBY", Face::EuroScope, SMALL_FONT);
     p.pen(&[(875, 15), (882, 15)], TITLE_TEXT);
     p.pen(
         &[(884, 12), (890, 12), (890, 18), (884, 18), (884, 12)],

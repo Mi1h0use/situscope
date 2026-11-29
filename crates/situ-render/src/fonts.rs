@@ -69,10 +69,13 @@ impl Fonts {
         }
     }
 
-    /// The em size in pixels that gives a GDI cell of `cell` pixels.
+    /// The em size in pixels that gives a GDI cell of `cell` pixels. GDI
+    /// renders at a whole number of pixels per em.
     pub fn em(&self, face: Face, cell: f32) -> f32 {
         match self.font(face).horizontal_line_metrics(1.0) {
-            Some(m) if m.ascent - m.descent > 0.0 => cell / (m.ascent - m.descent),
+            Some(m) if m.ascent - m.descent > 0.0 => {
+                (cell / (m.ascent - m.descent)).round().max(1.0)
+            }
             _ => cell,
         }
     }
@@ -93,7 +96,15 @@ impl Fonts {
         } else {
             0.0
         };
-        self.font(face).metrics(c, em).advance_width.round() + bold
+        let advance = self.font(face).metrics(c, em).advance_width;
+        // The EuroScope font's hinting widens its characters to the next
+        // whole pixel: at 14 px it is 12 per em, 7.2 px wide unhinted, and
+        // 8 px apart on screen (measured in EuroScope's lists).
+        let advance = match face {
+            Face::EuroScope | Face::EuroScopeBold => advance.ceil(),
+            _ => advance.round(),
+        };
+        advance + bold
     }
 
     /// Width of `text`, like GDI's `DT_CALCRECT`.
