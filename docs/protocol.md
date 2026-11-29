@@ -71,7 +71,8 @@ knows and `synced`, exactly as for a new connection.
 
 ```json
 {"type":"target","callsign":"ACA123","lat":45.470556,"lon":-73.740833,"altitude_ft":35012,
- "flight_level_ft":34870,"ground_speed_kt":447,"track_deg":271.5,"vertical_speed_fpm":-1200,"squawk":"2301","mode_c":true}
+ "flight_level_ft":34870,"ground_speed_kt":447,"track_deg":271.5,"vertical_speed_fpm":-1200,"squawk":"2301","mode_c":true,
+ "radar_flags":3,"ident":false,"correlated":true}
 ```
 
 A position report. Sent on every position update, even when nothing changed,
@@ -80,12 +81,19 @@ drops a target that has not reported for 60 seconds, and so does the bridge.
 `mode_c` is false when no altitude is being reported. `altitude_ft` is
 corrected for local pressure; `flight_level_ft` is the same height at standard
 pressure, and is what a display shows above the transition altitude.
+`radar_flags` is EuroScope's set of radar returns: 1 primary, 2 Mode A/C,
+4 Mode S, added together; omitted when unknown. `ident` is sent only while
+the pilot is identing. `correlated` says whether EuroScope has matched the
+target to a flight plan.
 
 ```json
 {"type":"flight_plan","callsign":"ACA123","aircraft_type":"B38M","wake":"M","rules":"I",
  "origin":"CYUL","destination":"CYYZ","route":"...","cruise_altitude_ft":36000,
  "cleared_altitude_ft":24000,"assigned_squawk":"2301","scratchpad":"",
- "tracking_controller":"MTL_CTR","handoff_target":"TOR_CTR","state":"assumed"}
+ "tracking_controller":"MTL_CTR","handoff_target":"TOR_CTR","state":"assumed",
+ "tracking_id":"MT","handoff_target_id":"TC","next_controller":"TOR_CTR","capabilities":"L",
+ "comm_type":"v","remarks":"...","assigned_speed_kt":250,"assigned_mach":78,
+ "sector_exit_minutes":12,"distance_to_destination_nm":271.5}
 ```
 
 Flight plan and controller-assigned data. Sent when anything in it changes.
@@ -93,6 +101,15 @@ Empty strings are omitted. `cleared_altitude_ft` is 0 when nothing is
 assigned, 1 for a cleared ILS approach and 2 for a cleared visual approach. `state` is one of `non_concerned`, `notified`, `coordinated`,
 `transfer_to_me`, `assumed`, `transfer_from_me`, `redundant`, from the point
 of view of the logged-in position.
+
+`tracking_id` and `handoff_target_id` are position IDs (e.g. `MT`);
+`next_controller` is the callsign of the coordinated next controller.
+`capabilities` is the flight plan's equipment letter. `comm_type` is `v`, `r`
+or `t`, the controller-assigned one if set. `assigned_speed_kt` and
+`assigned_mach` (Mach x 100) are omitted when none is assigned.
+`sector_exit_minutes` is the time until the aircraft leaves the logged-in
+position's sectors, omitted when it never enters them.
+`distance_to_destination_nm` is omitted when unknown.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,

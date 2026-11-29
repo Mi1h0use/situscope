@@ -50,6 +50,16 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(f.state, FlightPlanState::TransferFromMe);
     assert_eq!(f.cleared_altitude_ft, 24000);
     assert_eq!(f.handoff_target, "TOR_CTR");
+    assert_eq!(
+        (f.tracking_id.as_str(), f.handoff_target_id.as_str()),
+        ("MT", "TC")
+    );
+    assert_eq!(f.next_controller, "TOR_CTR");
+    assert_eq!((f.capabilities.as_str(), f.comm_type.as_str()), ("L", "r"));
+    assert_eq!(f.remarks, "PBN/A1B1 STS/MEDEVAC");
+    assert_eq!((f.assigned_speed_kt, f.assigned_mach), (250, 78));
+    assert_eq!(f.sector_exit_minutes, 2);
+    assert_eq!(f.distance_to_destination_nm, 271.5);
 
     let ServerMessage::Target(t) = &msgs[3] else {
         panic!("{:?}", msgs[3])
@@ -60,17 +70,25 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(t.vertical_speed_fpm, -1200);
     assert_eq!(t.track_deg, 271.5);
     assert!(t.mode_c);
+    assert_eq!(t.radar_flags, Some(7));
+    assert!(t.ident);
+    assert_eq!(t.correlated, Some(true));
 
     let ServerMessage::FlightPlan(f) = &msgs[4] else {
         panic!("{:?}", msgs[4])
     };
     assert_eq!(f.cleared_altitude_ft, CLEARED_ILS);
+    // Unknown values read back as "unknown", not as zero.
+    assert_eq!(f.sector_exit_minutes, -1);
+    assert!(f.distance_to_destination_nm < 0.0);
 
     let ServerMessage::Target(t) = &msgs[5] else {
         panic!("{:?}", msgs[5])
     };
     assert!(!t.mode_c);
     assert_eq!(t.squawk, "");
+    assert_eq!(t.radar_flags, Some(1));
+    assert_eq!(t.correlated, Some(false));
 
     let ServerMessage::Remove(r) = &msgs[6] else {
         panic!("{:?}", msgs[6])

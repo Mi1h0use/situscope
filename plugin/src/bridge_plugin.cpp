@@ -205,6 +205,9 @@ void BridgePlugin::publishTarget(CRadarTarget& rt) {
     t.verticalSpeedFpm = rt.GetVerticalSpeed();
     t.squawk = text(pos.GetSquawk());
     t.modeC = pos.GetTransponderC();
+    t.radarFlags = pos.GetRadarFlags();
+    t.ident = pos.GetTransponderI();
+    t.correlated = rt.GetCorrelatedFlightPlan().IsValid();
     // Never deduplicated: a repeated report still proves the target is alive.
     server_.publish(targetKey(t.callsign), toLine(t), false);
     targetSeen_[t.callsign] = std::chrono::steady_clock::now();
@@ -225,6 +228,9 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.destination = text(data.GetDestination());
     f.route = text(data.GetRoute());
     f.cruiseAltitudeFt = data.GetFinalAltitude();
+    char capabilities = data.GetCapibilities();
+    if (capabilities > ' ' && capabilities != '?') f.capabilities = std::string(1, capabilities);
+    f.remarks = text(data.GetRemarks());
 
     CFlightPlanControllerAssignedData assigned = fp.GetControllerAssignedData();
     // 1 and 2 are EuroScope's "cleared ILS / visual approach" markers, and
@@ -232,10 +238,25 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.clearedAltitudeFt = assigned.GetClearedAltitude();
     f.assignedSquawk = text(assigned.GetSquawk());
     f.scratchpad = text(assigned.GetScratchPadString());
+    f.assignedSpeedKt = assigned.GetAssignedSpeed();
+    // The SDK says "x100" but gives 750 as its example for M.75; no
+    // aircraft here flies M1.0, so a three-digit value is thousandths.
+    int mach = assigned.GetAssignedMach();
+    f.assignedMach = mach >= 100 ? (mach + 5) / 10 : mach;
+    // The controller-assigned one wins over the filed one.
+    char comm = assigned.GetCommunicationType();
+    if (comm <= ' ' || comm == '?') comm = data.GetCommunicationType();
+    if (comm == 'V' || comm == 'R' || comm == 'T') comm = static_cast<char>(comm - 'A' + 'a');
+    if (comm == 'v' || comm == 'r' || comm == 't') f.commType = std::string(1, comm);
 
     f.trackingController = text(fp.GetTrackingControllerCallsign());
     f.handoffTarget = text(fp.GetHandoffTargetControllerCallsign());
     f.state = stateName(fp.GetState());
+    f.trackingId = text(fp.GetTrackingControllerId());
+    f.handoffTargetId = text(fp.GetHandoffTargetControllerId());
+    f.nextController = text(fp.GetCoordinatedNextController());
+    f.sectorExitMinutes = fp.GetSectorExitMinutes();
+    f.distanceToDestinationNm = fp.GetDistanceToDestination();
     server_.publish(planKey(f.callsign), toLine(f), true);
 }
 

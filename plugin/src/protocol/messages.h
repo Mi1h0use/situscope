@@ -24,6 +24,9 @@ struct Target {
     int verticalSpeedFpm = 0;
     std::string squawk;
     bool modeC = true;
+    int radarFlags = -1;  // RADAR_POSITION_* bits; -1 unknown
+    bool ident = false;
+    bool correlated = true;
 };
 
 struct FlightPlan {
@@ -43,6 +46,16 @@ struct FlightPlan {
     // One of: non_concerned, notified, coordinated, transfer_to_me, assumed,
     // transfer_from_me, redundant.
     std::string state = "non_concerned";
+    std::string trackingId;       // position IDs
+    std::string handoffTargetId;
+    std::string nextController;   // callsign
+    std::string capabilities;     // one letter
+    std::string commType;         // v, r or t
+    std::string remarks;
+    int assignedSpeedKt = 0;
+    int assignedMach = 0;         // x100
+    int sectorExitMinutes = -1;
+    double distanceToDestinationNm = -1.0;
 };
 
 struct Controller {

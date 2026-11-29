@@ -222,7 +222,7 @@ impl Generator {
             }),
         ];
         for a in &self.aircraft {
-            out.push(ServerMessage::FlightPlan(a.plan.clone()));
+            out.push(ServerMessage::FlightPlan(published(&a.plan)));
             out.push(ServerMessage::Target(a.target(0.0)));
         }
         if !self.asel.is_empty() {
@@ -280,7 +280,7 @@ impl Generator {
                 plan.tracking_controller = NEIGHBOUR.into();
                 plan.handoff_target = MY_CALLSIGN.into();
                 plan.state = FlightPlanState::TransferToMe;
-                out.push(ServerMessage::FlightPlan(plan.clone()));
+                out.push(ServerMessage::FlightPlan(published(plan)));
             }
         }
         out
@@ -367,7 +367,7 @@ impl Generator {
             ClientMessage::Hello(_) | ClientMessage::Unknown => unreachable!(),
         };
         let updates = if result.is_ok() {
-            vec![ServerMessage::FlightPlan(a.plan.clone())]
+            vec![ServerMessage::FlightPlan(published(&a.plan))]
         } else {
             Vec::new()
         };
@@ -380,6 +380,33 @@ impl Generator {
 
     pub fn is_empty(&self) -> bool {
         self.aircraft.is_empty()
+    }
+}
+
+/// Position ID of a simulated controller callsign.
+fn position_id(callsign: &str) -> &'static str {
+    match callsign {
+        MY_CALLSIGN => "MT",
+        NEIGHBOUR => "TC",
+        _ => "",
+    }
+}
+
+/// A flight plan as the bridge would send it, with the derived fields
+/// filled in.
+fn published(plan: &FlightPlan) -> FlightPlan {
+    let jet = plan.wake != "L";
+    FlightPlan {
+        tracking_id: position_id(&plan.tracking_controller).into(),
+        handoff_target_id: position_id(&plan.handoff_target).into(),
+        capabilities: if jet { "L" } else { "G" }.into(),
+        comm_type: "v".into(),
+        sector_exit_minutes: if plan.tracking_controller == MY_CALLSIGN {
+            10
+        } else {
+            -1
+        },
+        ..plan.clone()
     }
 }
 
@@ -411,6 +438,9 @@ impl Aircraft {
             vertical_speed_fpm: vs as i32,
             squawk: self.squawk.clone(),
             mode_c: true,
+            radar_flags: Some(situ_proto::RADAR_PRIMARY | situ_proto::RADAR_MODE_C),
+            ident: false,
+            correlated: Some(true),
         }
     }
 }

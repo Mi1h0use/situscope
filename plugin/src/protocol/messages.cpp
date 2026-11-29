@@ -285,8 +285,8 @@ std::string helloLine(const std::string& source, const std::string& version,
 }
 
 std::string toLine(const Target& t) {
-    return Object("target")
-        .str("callsign", t.callsign)
+    Object o("target");
+    o.str("callsign", t.callsign)
         .number("lat", t.lat, 6)
         .number("lon", t.lon, 6)
         .integer("altitude_ft", t.altitudeFt)
@@ -295,13 +295,16 @@ std::string toLine(const Target& t) {
         .number("track_deg", t.trackDeg, 1)
         .integer("vertical_speed_fpm", t.verticalSpeedFpm)
         .optStr("squawk", t.squawk)
-        .boolean("mode_c", t.modeC)
-        .done();
+        .boolean("mode_c", t.modeC);
+    if (t.radarFlags >= 0) o.integer("radar_flags", t.radarFlags);
+    if (t.ident) o.boolean("ident", true);
+    o.boolean("correlated", t.correlated);
+    return o.done();
 }
 
 std::string toLine(const FlightPlan& f) {
-    return Object("flight_plan")
-        .str("callsign", f.callsign)
+    Object o("flight_plan");
+    o.str("callsign", f.callsign)
         .optStr("aircraft_type", f.aircraftType)
         .optStr("wake", f.wake)
         .optStr("rules", f.rules)
@@ -315,7 +318,19 @@ std::string toLine(const FlightPlan& f) {
         .optStr("tracking_controller", f.trackingController)
         .optStr("handoff_target", f.handoffTarget)
         .str("state", f.state)
-        .done();
+        .optStr("tracking_id", f.trackingId)
+        .optStr("handoff_target_id", f.handoffTargetId)
+        .optStr("next_controller", f.nextController)
+        .optStr("capabilities", f.capabilities)
+        .optStr("comm_type", f.commType)
+        .optStr("remarks", f.remarks);
+    if (f.assignedSpeedKt > 0) o.integer("assigned_speed_kt", f.assignedSpeedKt);
+    if (f.assignedMach > 0) o.integer("assigned_mach", f.assignedMach);
+    if (f.sectorExitMinutes >= 0) o.integer("sector_exit_minutes", f.sectorExitMinutes);
+    if (f.distanceToDestinationNm >= 0) {
+        o.number("distance_to_destination_nm", f.distanceToDestinationNm, 1);
+    }
+    return o.done();
 }
 
 std::string toLine(const Controller& c) {

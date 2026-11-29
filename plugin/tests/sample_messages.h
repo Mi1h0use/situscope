@@ -24,12 +24,16 @@ inline std::vector<Sample> sampleMessages() {
     target.trackDeg = 271.46;
     target.verticalSpeedFpm = -1200;
     target.squawk = "2301";
+    target.radarFlags = 7;
+    target.ident = true;
 
     Target primaryOnly;
     primaryOnly.callsign = "CFABC";
     primaryOnly.lat = -0.5;
     primaryOnly.lon = 179.999999;
     primaryOnly.modeC = false;
+    primaryOnly.radarFlags = 1;
+    primaryOnly.correlated = false;
 
     FlightPlan plan;
     plan.callsign = "ACA123";
@@ -46,6 +50,16 @@ inline std::vector<Sample> sampleMessages() {
     plan.trackingController = "MTL_CTR";
     plan.handoffTarget = "TOR_CTR";
     plan.state = "transfer_from_me";
+    plan.trackingId = "MT";
+    plan.handoffTargetId = "TC";
+    plan.nextController = "TOR_CTR";
+    plan.capabilities = "L";
+    plan.commType = "r";
+    plan.remarks = "PBN/A1B1 STS/MEDEVAC";
+    plan.assignedSpeedKt = 250;
+    plan.assignedMach = 78;
+    plan.sectorExitMinutes = 2;
+    plan.distanceToDestinationNm = 271.46;
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";

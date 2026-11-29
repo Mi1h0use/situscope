@@ -107,6 +107,36 @@ pub struct Target {
     /// False when the transponder is not reporting altitude.
     #[serde(default = "yes")]
     pub mode_c: bool,
+    /// Radar returns, an OR of [`RADAR_PRIMARY`], [`RADAR_MODE_C`] and
+    /// [`RADAR_MODE_S`]. `None` when the source does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radar_flags: Option<u8>,
+    /// The pilot pressed IDENT.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ident: bool,
+    /// Whether the target is correlated with a flight plan. `None` when the
+    /// source does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlated: Option<bool>,
+}
+
+/// [`Target::radar_flags`] bit: primary return.
+pub const RADAR_PRIMARY: u8 = 1;
+/// [`Target::radar_flags`] bit: Mode A/C reply.
+pub const RADAR_MODE_C: u8 = 2;
+/// [`Target::radar_flags`] bit: Mode S reply.
+pub const RADAR_MODE_S: u8 = 4;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_negative(n: &i32) -> bool {
+    *n < 0
+}
+
+fn minus_one() -> i32 {
+    -1
 }
 
 fn yes() -> bool {
@@ -127,6 +157,9 @@ impl Default for Target {
             vertical_speed_fpm: 0,
             squawk: String::new(),
             mode_c: true,
+            radar_flags: None,
+            ident: false,
+            correlated: None,
         }
     }
 }
@@ -145,7 +178,7 @@ pub enum FlightPlanState {
 }
 
 /// Flight plan and controller-assigned data for one aircraft.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FlightPlan {
     pub callsign: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -180,6 +213,76 @@ pub struct FlightPlan {
     pub handoff_target: String,
     #[serde(default)]
     pub state: FlightPlanState,
+    /// Position ID of the tracking controller, e.g. `MT`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tracking_id: String,
+    /// Position ID of the controller a handoff is pending to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub handoff_target_id: String,
+    /// Callsign of the coordinated next controller, if any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_controller: String,
+    /// Equipment suffix letter from the flight plan, e.g. `L`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub capabilities: String,
+    /// `v`, `r` or `t`: the controller-assigned one, else the filed one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comm_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remarks: String,
+    /// 0 when none is assigned.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_speed_kt: i32,
+    /// Mach number times 100; 0 when none is assigned.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_mach: i32,
+    /// Minutes until the aircraft leaves my sectors; -1 when it never
+    /// enters them or the source does not say.
+    #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
+    pub sector_exit_minutes: i32,
+    /// Distance still to fly to the destination; negative when unknown.
+    #[serde(default = "minus_one_f", skip_serializing_if = "is_negative_f")]
+    pub distance_to_destination_nm: f64,
+}
+
+fn minus_one_f() -> f64 {
+    -1.0
+}
+
+fn is_negative_f(n: &f64) -> bool {
+    *n < 0.0
+}
+
+impl Default for FlightPlan {
+    /// Matches what an omitted field deserialises to.
+    fn default() -> Self {
+        Self {
+            callsign: String::new(),
+            aircraft_type: String::new(),
+            wake: String::new(),
+            rules: String::new(),
+            origin: String::new(),
+            destination: String::new(),
+            route: String::new(),
+            cruise_altitude_ft: 0,
+            cleared_altitude_ft: 0,
+            assigned_squawk: String::new(),
+            scratchpad: String::new(),
+            tracking_controller: String::new(),
+            handoff_target: String::new(),
+            state: FlightPlanState::default(),
+            tracking_id: String::new(),
+            handoff_target_id: String::new(),
+            next_controller: String::new(),
+            capabilities: String::new(),
+            comm_type: String::new(),
+            remarks: String::new(),
+            assigned_speed_kt: 0,
+            assigned_mach: 0,
+            sector_exit_minutes: -1,
+            distance_to_destination_nm: -1.0,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -404,6 +507,9 @@ mod tests {
             vertical_speed_fpm: -800,
             squawk: "2301".into(),
             mode_c: true,
+            radar_flags: Some(RADAR_PRIMARY | RADAR_MODE_C),
+            ident: true,
+            correlated: Some(true),
         }));
         roundtrip(ServerMessage::FlightPlan(FlightPlan {
             callsign: "ACA123".into(),
