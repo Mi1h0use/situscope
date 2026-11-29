@@ -255,6 +255,7 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.trackingId = text(fp.GetTrackingControllerId());
     f.handoffTargetId = text(fp.GetHandoffTargetControllerId());
     f.nextController = text(fp.GetCoordinatedNextController());
+    f.sectorEntryMinutes = fp.GetSectorEntryMinutes();
     f.sectorExitMinutes = fp.GetSectorExitMinutes();
     f.distanceToDestinationNm = fp.GetDistanceToDestination();
     server_.publish(planKey(f.callsign), toLine(f), true);

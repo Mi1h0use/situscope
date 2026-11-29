@@ -58,7 +58,7 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!((f.capabilities.as_str(), f.comm_type.as_str()), ("L", "r"));
     assert_eq!(f.remarks, "PBN/A1B1 STS/MEDEVAC");
     assert_eq!((f.assigned_speed_kt, f.assigned_mach), (250, 78));
-    assert_eq!(f.sector_exit_minutes, 2);
+    assert_eq!((f.sector_entry_minutes, f.sector_exit_minutes), (0, 2));
     assert_eq!(f.distance_to_destination_nm, 271.5);
 
     let ServerMessage::Target(t) = &msgs[3] else {

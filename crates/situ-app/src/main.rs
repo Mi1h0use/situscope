@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use situ_core::asr::Asr;
 use situ_core::ese::{EseData, FreeText};
 use situ_core::geo::{LatLon, Projection, View};
+use situ_core::lists::{KeyValues, ListConfig};
 use situ_core::sector::SectorData;
 use situ_core::store::TrafficStore;
 use situ_core::symbology::Symbology;
@@ -21,6 +22,7 @@ use situ_proto::{
     DEFAULT_PORT,
 };
 use situ_render::chrome::{self, Handler, TitleButton, TitleInfo};
+use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView};
 use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
 use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
@@ -161,6 +163,8 @@ struct Press {
     tag: Option<(String, (i32, i32))>,
     /// For a title bar drag: where the window was when it started.
     window_at: Option<(i32, i32)>,
+    /// For a list drag: which list and where it was.
+    list: Option<(usize, (i32, i32))>,
 }
 
 struct App {
@@ -190,6 +194,13 @@ struct App {
     /// Window size in physical pixels.
     window: (f64, f64),
     title_buttons: Vec<([i32; 4], TitleButton)>,
+    /// EuroScope's flight plan lists, as configured.
+    lists: Vec<(ListKind, ListConfig)>,
+    fp_filters: FpFilters,
+    /// SEL drawn under SIL (`m_ConnectSELtoSIL`).
+    sel_under_sil: bool,
+    /// Where the last frame drew the lists: list index and part.
+    list_parts: Vec<([i32; 4], usize, ListPart)>,
     /// The second the title bar clock last showed.
     clock_second: u64,
     connected: bool,
@@ -381,6 +392,91 @@ impl App {
             .iter()
             .find(|([l, t, r, b], _)| x >= *l && x < *r && y >= *t && y < *b)
             .map(|(_, b)| *b)
+    }
+
+    /// The topmost list part at a window pixel.
+    fn list_part(&self, (x, y): (f64, f64)) -> Option<(usize, ListPart)> {
+        let (x, y) = (x as i32, y as i32);
+        self.list_parts
+            .iter()
+            .rev()
+            .find(|([l, t, r, b], _, _)| x >= *l && x < *r && y >= *t && y < *b)
+            .map(|(_, i, p)| (*i, *p))
+    }
+
+    /// A click on a list.
+    fn list_click(&mut self, button: i32, index: usize, part: ListPart) {
+        let Some((kind, config)) = self.lists.get_mut(index) else {
+            return;
+        };
+        match (button, part) {
+            (0, ListPart::Collapse) => config.header_only = !config.header_only,
+            (0, ListPart::Close) => config.visible = false,
+            (0, ListPart::Filter(i)) if *kind == ListKind::FlightPlan => self.fp_filters.toggle(i),
+            (_, ListPart::Row(r)) => {
+                let kind = *kind;
+                let config = config.clone();
+                let rows = eslists::rows(kind, &config, &self.list_context_data());
+                if let Some(row) = rows.get(r) {
+                    let callsign = row.callsign.clone();
+                    self.select(&callsign);
+                }
+            }
+            // The size, columns and setup popups are not built yet.
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn list_context_data(&self) -> eslists::Context<'_> {
+        eslists::Context {
+            store: &self.store,
+            symbology: &self.style.symbology,
+            my_id: &self.situ.my_id,
+            fp_filters: self.fp_filters,
+        }
+    }
+
+    /// Draws the visible lists in window pixels.
+    fn draw_lists(&mut self, list: &mut situ_render::DisplayList) {
+        let s = self.style.scale;
+        let header_color = self
+            .style
+            .symbology
+            .color("Other", "list header")
+            .unwrap_or([174, 174, 174]);
+        let ctx = self.list_context_data();
+        let filters = self.fp_filters.as_array();
+        let mut parts = Vec::new();
+        let mut sil_corner = None;
+        for (i, (kind, config)) in self.lists.iter().enumerate() {
+            if !config.visible {
+                continue;
+            }
+            let rows = eslists::rows(*kind, config, &ctx);
+            let mut at = (config.x, config.y);
+            // Docked SEL hangs under SIL, 6 pixels below it.
+            if *kind == ListKind::SectorExit && self.sel_under_sil {
+                if let Some(corner) = sil_corner {
+                    at = corner;
+                }
+            }
+            if *kind == ListKind::SectorInbound {
+                let bottom = config.y + eslists::list_height(config, rows.len());
+                sil_corner = Some((config.x, bottom + 6));
+            }
+            let view = ListView {
+                kind: *kind,
+                config,
+                rows: &rows,
+                filters: &filters,
+                header_color,
+            };
+            for (rect, part) in eslists::draw(list, &view, at, s) {
+                parts.push((rect, i, part));
+            }
+        }
+        self.list_parts = parts;
     }
 
     fn title_info(&self) -> TitleInfo {
@@ -594,6 +690,7 @@ impl App {
         };
         list.shift_down(title);
         window.items.extend(list.items);
+        self.draw_lists(&mut window);
         let handlers = [Handler {
             name: "Situscope".into(),
             unread: false,
@@ -657,15 +754,37 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         .asr_dir
         .clone()
         .or_else(|| Some(options.sector.as_ref()?.parent()?.to_path_buf()));
+    // EuroScope settings files ship in the sector package's folders.
     let mut symbology_file = options.symbology.clone();
+    let (mut list_files, mut general, mut layout) = (Vec::new(), None, None);
     if let Some(dir) = &search_dir {
-        let look_for_symbology = symbology_file.is_none();
-        find_display_files(dir, 4, &mut Vec::new(), &mut |path| {
-            if look_for_symbology && symbology_file.is_none() {
-                symbology_file = Some(path.to_path_buf());
+        find_settings_files(dir, 4, &mut |path, name| {
+            if name.contains("symbology") {
+                symbology_file.get_or_insert_with(|| path.to_path_buf());
+            } else if name.contains("list configuration") {
+                list_files.push(path.to_path_buf());
+            } else if name.contains("general settings") {
+                general.get_or_insert_with(|| path.to_path_buf());
+            } else if name.contains("screen layout") {
+                layout.get_or_insert_with(|| path.to_path_buf());
             }
         });
     }
+    list_files.sort();
+    let mut lists: Vec<(ListKind, ListConfig)> = list_files
+        .iter()
+        .filter_map(|p| ListConfig::load(p).ok())
+        .filter_map(|c| Some((ListKind::from_id(&c.id)?, c)))
+        .collect();
+    // SIL first, so SEL can dock under it.
+    lists.sort_by_key(|(k, _)| *k != ListKind::SectorInbound);
+    let general = general
+        .and_then(|p| KeyValues::load(&p).ok())
+        .unwrap_or_default();
+    let fp_filters = FpFilters::from_settings(&general);
+    let sel_under_sil = layout
+        .and_then(|p| KeyValues::load(&p).ok())
+        .is_some_and(|l| l.flag("m_ConnectSELtoSIL", false));
     let mut style = Style::default();
     if let Some(Ok(symbology)) = symbology_file.as_deref().map(Symbology::load) {
         style.apply_symbology(&symbology);
@@ -707,6 +826,10 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             .unwrap_or_default(),
         window: (1.0, 1.0),
         title_buttons: Vec::new(),
+        lists,
+        fp_filters,
+        sel_under_sil,
+        list_parts: Vec::new(),
         clock_second: 0,
         connected: false,
         auto_center: fixed_center.is_none(),
@@ -763,6 +886,12 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                             .unwrap_or(situ::DEFAULT_TAG_OFFSET);
                         (h.callsign, offset)
                     });
+                let list = match app.list_part(at) {
+                    Some((i, ListPart::Header)) if button == 0 => {
+                        app.lists.get(i).map(|(_, c)| (i, (c.x, c.y)))
+                    }
+                    _ => None,
+                };
                 app.press = Some(Press {
                     button,
                     start: at,
@@ -770,6 +899,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     moved: false,
                     tag,
                     window_at,
+                    list,
                 });
                 return;
             }
@@ -777,7 +907,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 return;
             };
             if press.button == button && !press.moved {
-                if let Some(b) = (button == 0).then(|| app.title_button(at)).flatten() {
+                if let Some((i, part)) = app.list_part(at) {
+                    app.list_click(button, i, part);
+                } else if let Some(b) = (button == 0).then(|| app.title_button(at)).flatten() {
                     match b {
                         TitleButton::Minimize => ui.window().set_minimized(true),
                         TitleButton::Maximize => {
@@ -813,7 +945,14 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             if (at.0 - press.start.0).hypot(at.1 - press.start.1) > CLICK_SLOP_PX {
                 press.moved = true;
             }
-            if press.moved && press.window_at.is_some() {
+            if let (true, Some((i, (x0, y0)))) = (press.moved, press.list) {
+                let k = app.style.scale as f64;
+                if let Some((_, c)) = app.lists.get_mut(i) {
+                    c.x = x0 + ((at.0 - press.start.0) / k).round() as i32;
+                    c.y = y0 + ((at.1 - press.start.1) / k).round() as i32;
+                }
+                app.dirty = true;
+            } else if press.moved && press.window_at.is_some() {
                 // Moving the window brings the mouse back to where it was
                 // pressed, so each move shifts the window by the offset.
                 let dx = (at.0 - press.start.0).round() as i32;
@@ -916,14 +1055,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
-/// Collects `.asr` files under `dir`, and reports any file that looks like
-/// EuroScope symbology settings.
-fn find_display_files(
-    dir: &Path,
-    depth: u32,
-    asr: &mut Vec<PathBuf>,
-    symbology: &mut dyn FnMut(&Path),
-) {
+/// Reports every `.txt` file under `dir`, `depth` folders deep, with its
+/// lower-case name.
+fn find_settings_files(dir: &Path, depth: u32, found: &mut dyn FnMut(&Path, &str)) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -931,15 +1065,13 @@ fn find_display_files(
         let path = entry.path();
         if path.is_dir() {
             if depth > 0 {
-                find_display_files(&path, depth - 1, asr, symbology);
+                find_settings_files(&path, depth - 1, found);
             }
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".asr") {
-            asr.push(path);
-        } else if name.ends_with(".txt") && name.contains("symbology") {
-            symbology(&path);
+        if name.ends_with(".txt") {
+            found(&path, &name);
         }
     }
 }

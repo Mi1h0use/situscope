@@ -401,6 +401,12 @@ fn published(plan: &FlightPlan) -> FlightPlan {
         handoff_target_id: position_id(&plan.handoff_target).into(),
         capabilities: if jet { "L" } else { "G" }.into(),
         comm_type: "v".into(),
+        // Notified traffic is on its way in; mine is inside.
+        sector_entry_minutes: match plan.state {
+            FlightPlanState::Notified | FlightPlanState::TransferToMe => 6,
+            FlightPlanState::Assumed => 0,
+            _ => -1,
+        },
         sector_exit_minutes: if plan.tracking_controller == MY_CALLSIGN {
             10
         } else {

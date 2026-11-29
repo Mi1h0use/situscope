@@ -54,6 +54,7 @@ struct FlightPlan {
     std::string remarks;
     int assignedSpeedKt = 0;
     int assignedMach = 0;         // x100
+    int sectorEntryMinutes = -1;
     int sectorExitMinutes = -1;
     double distanceToDestinationNm = -1.0;
 };

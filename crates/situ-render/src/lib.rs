@@ -6,6 +6,7 @@
 pub mod chrome;
 pub mod display_list;
 pub mod fonts;
+pub mod lists;
 pub mod raster;
 pub mod scope;
 pub mod situ;

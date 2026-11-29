@@ -58,6 +58,7 @@ inline std::vector<Sample> sampleMessages() {
     plan.remarks = "PBN/A1B1 STS/MEDEVAC";
     plan.assignedSpeedKt = 250;
     plan.assignedMach = 78;
+    plan.sectorEntryMinutes = 0;
     plan.sectorExitMinutes = 2;
     plan.distanceToDestinationNm = 271.46;
 

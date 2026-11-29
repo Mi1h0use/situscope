@@ -326,6 +326,7 @@ std::string toLine(const FlightPlan& f) {
         .optStr("remarks", f.remarks);
     if (f.assignedSpeedKt > 0) o.integer("assigned_speed_kt", f.assignedSpeedKt);
     if (f.assignedMach > 0) o.integer("assigned_mach", f.assignedMach);
+    if (f.sectorEntryMinutes >= 0) o.integer("sector_entry_minutes", f.sectorEntryMinutes);
     if (f.sectorExitMinutes >= 0) o.integer("sector_exit_minutes", f.sectorExitMinutes);
     if (f.distanceToDestinationNm >= 0) {
         o.number("distance_to_destination_nm", f.distanceToDestinationNm, 1);

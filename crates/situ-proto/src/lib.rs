@@ -238,6 +238,10 @@ pub struct FlightPlan {
     /// Mach number times 100; 0 when none is assigned.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub assigned_mach: i32,
+    /// Minutes until the aircraft enters my sectors: 0 when already inside,
+    /// -1 when it never enters them or the source does not say.
+    #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
+    pub sector_entry_minutes: i32,
     /// Minutes until the aircraft leaves my sectors; -1 when it never
     /// enters them or the source does not say.
     #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
@@ -281,6 +285,7 @@ impl Default for FlightPlan {
             remarks: String::new(),
             assigned_speed_kt: 0,
             assigned_mach: 0,
+            sector_entry_minutes: -1,
             sector_exit_minutes: -1,
             distance_to_destination_nm: -1.0,
         }

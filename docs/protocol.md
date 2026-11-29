@@ -93,7 +93,7 @@ target to a flight plan.
  "tracking_controller":"MTL_CTR","handoff_target":"TOR_CTR","state":"assumed",
  "tracking_id":"MT","handoff_target_id":"TC","next_controller":"TOR_CTR","capabilities":"L",
  "comm_type":"v","remarks":"...","assigned_speed_kt":250,"assigned_mach":78,
- "sector_exit_minutes":12,"distance_to_destination_nm":271.5}
+ "sector_entry_minutes":0,"sector_exit_minutes":12,"distance_to_destination_nm":271.5}
 ```
 
 Flight plan and controller-assigned data. Sent when anything in it changes.
@@ -107,8 +107,9 @@ of view of the logged-in position.
 `capabilities` is the flight plan's equipment letter. `comm_type` is `v`, `r`
 or `t`, the controller-assigned one if set. `assigned_speed_kt` and
 `assigned_mach` (Mach x 100) are omitted when none is assigned.
-`sector_exit_minutes` is the time until the aircraft leaves the logged-in
-position's sectors, omitted when it never enters them.
+`sector_entry_minutes` and `sector_exit_minutes` are the times until the
+aircraft enters and leaves the logged-in position's sectors (entry 0 when
+already inside), omitted when it never enters them.
 `distance_to_destination_nm` is omitted when unknown.
 
 ```json
