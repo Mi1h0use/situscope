@@ -19,6 +19,8 @@ const char* const kPluginName = "Situscope Bridge";
 const char* const kSettingPort = "SituscopePort";
 const char* const kSettingBind = "SituscopeBind";
 const char* const kSettingToken = "SituscopeToken";
+const char* const kSettingReadOnly = "SituscopeReadOnly";
+const char* const kAselKey = "asel";
 
 // A target that has not reported for this long is taken off the display.
 const std::chrono::seconds kTargetTimeout{60};
@@ -82,6 +84,8 @@ void BridgePlugin::startServer() {
     int port = std::atoi(setting(kSettingPort, std::to_string(kDefaultPort)).c_str());
     config.port = (port > 0 && port < 65536) ? static_cast<unsigned short>(port) : kDefaultPort;
     config.token = setting(kSettingToken, "");
+    readOnly_ = setting(kSettingReadOnly, "0") == "1";
+    config.acceptCommands = !readOnly_;
     config.helloLine = currentHello();
 
     // Anything but loopback exposes traffic data to the network, so it is
@@ -96,7 +100,8 @@ void BridgePlugin::startServer() {
     std::string error;
     listening_ = server_.start(config, error);
     if (listening_) {
-        say("Listening on " + config.bindAddress + ":" + std::to_string(server_.port()));
+        say("Listening on " + config.bindAddress + ":" + std::to_string(server_.port()) +
+            (readOnly_ ? ", read-only" : ""));
         // Position updates only arrive as aircraft report, so pick up the
         // targets EuroScope already has.
         targetSeen_.clear();
@@ -111,7 +116,75 @@ void BridgePlugin::startServer() {
 }
 
 std::string BridgePlugin::currentHello() {
-    return helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_, transitionAltitude_);
+    return helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_, transitionAltitude_,
+                     !readOnly_);
+}
+
+void BridgePlugin::publishAsel() {
+    CFlightPlan asel = FlightPlanSelectASEL();
+    server_.publish(kAselKey, aselLine(asel.IsValid() ? text(asel.GetCallsign()) : ""), true);
+}
+
+// Runs on EuroScope's thread, which is the only one allowed to call the SDK.
+void BridgePlugin::runCommands() {
+    for (const Server::Inbound& in : server_.takeCommands()) {
+        std::string error;
+        try {
+            error = execute(in.command);
+        } catch (...) {
+            error = "failed inside EuroScope";
+        }
+        // Publish what changed first, so the display sees it before the result.
+        CFlightPlan fp = FlightPlanSelect(in.command.callsign.c_str());
+        if (fp.IsValid()) publishFlightPlan(fp);
+        publishAsel();
+        server_.reply(in.client, resultLine(in.command.id, error.empty(), error));
+    }
+}
+
+// Returns why the command failed, or nothing.
+std::string BridgePlugin::execute(const Command& cmd) {
+    CFlightPlan fp = FlightPlanSelect(cmd.callsign.c_str());
+    if (!fp.IsValid()) return cmd.callsign + " not found";
+    const bool mine = fp.GetTrackingControllerIsMe();
+    const std::string tracker = text(fp.GetTrackingControllerCallsign());
+    const bool offeredToMe = fp.GetState() == FLIGHT_PLAN_STATE_TRANSFER_TO_ME_INITIATED;
+
+    using Kind = Command::Kind;
+    switch (cmd.kind) {
+        case Kind::Select:
+            SetASELAircraft(fp);
+            return "";
+        case Kind::Track:
+            if (mine) return "";
+            if (!tracker.empty()) return "tracked by " + tracker;
+            return fp.StartTracking() ? "" : "EuroScope refused to assume it";
+        case Kind::Release:
+            if (!mine) return "not tracked by you";
+            return fp.EndTracking() ? "" : "EuroScope refused to release it";
+        case Kind::HandoffInitiate:
+            if (!mine) return "not tracked by you";
+            if (cmd.to.empty()) return "no controller given";
+            return fp.InitiateHandoff(cmd.to.c_str()) ? "" : "cannot hand off to " + cmd.to;
+        case Kind::HandoffAccept:
+            if (!offeredToMe) return "no handoff offered to you";
+            fp.AcceptHandoff();
+            return "";
+        case Kind::HandoffRefuse:
+            if (!offeredToMe) return "no handoff offered to you";
+            fp.RefuseHandoff();
+            return "";
+        case Kind::SetClearedAltitude:
+            if (cmd.altitudeFt < 0) return "invalid altitude";
+            return fp.GetControllerAssignedData().SetClearedAltitude(cmd.altitudeFt)
+                       ? ""
+                       : "EuroScope refused the altitude";
+        case Kind::SetScratchpad:
+            return fp.GetControllerAssignedData().SetScratchPadString(cmd.text.c_str())
+                       ? ""
+                       : "EuroScope refused the scratchpad";
+    }
+    return "unsupported command";
 }
 
 void BridgePlugin::publishTarget(CRadarTarget& rt) {
@@ -154,9 +227,9 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.cruiseAltitudeFt = data.GetFinalAltitude();
 
     CFlightPlanControllerAssignedData assigned = fp.GetControllerAssignedData();
-    // EuroScope uses 1 and 2 for "cleared approach" markers, not altitudes.
-    int cleared = assigned.GetClearedAltitude();
-    f.clearedAltitudeFt = cleared > 2 ? cleared : 0;
+    // 1 and 2 are EuroScope's "cleared ILS / visual approach" markers, and
+    // the protocol uses the same values.
+    f.clearedAltitudeFt = assigned.GetClearedAltitude();
     f.assignedSquawk = text(assigned.GetSquawk());
     f.scratchpad = text(assigned.GetScratchPadString());
 
@@ -200,6 +273,8 @@ void BridgePlugin::sweep() {
         }
     }
 
+    publishAsel();
+
     CController me = ControllerMyself();
     myCallsign_ = me.IsValid() ? text(me.GetCallsign()) : std::string();
     transitionAltitude_ = GetTransitionAltitude();
@@ -208,7 +283,11 @@ void BridgePlugin::sweep() {
 
 void BridgePlugin::OnRadarTargetPositionUpdate(CRadarTarget radarTarget) {
     SITU_GUARD_BEGIN
-    if (listening_) publishTarget(radarTarget);
+    if (!listening_) return;
+    // Called many times a second with traffic around, so commands do not
+    // wait for the next timer tick.
+    runCommands();
+    publishTarget(radarTarget);
     SITU_GUARD_END
 }
 
@@ -252,7 +331,9 @@ void BridgePlugin::OnControllerDisconnect(CController controller) {
 
 void BridgePlugin::OnTimer(int) {
     SITU_GUARD_BEGIN
-    if (listening_) sweep();
+    if (!listening_) return;
+    runCommands();
+    sweep();
     SITU_GUARD_END
 }
 
@@ -261,6 +342,7 @@ void BridgePlugin::OnTimer(int) {
 //   .situ port <number>      change the TCP port
 //   .situ bind <address>     127.0.0.1 (default) or e.g. 0.0.0.0 for other PCs
 //   .situ token <secret>     require this token from displays ("none" clears)
+//   .situ readonly on|off    refuse or accept commands from displays
 bool BridgePlugin::OnCompileCommand(const char* commandLine) {
     SITU_GUARD_BEGIN
     std::string line = text(commandLine);
@@ -272,8 +354,9 @@ bool BridgePlugin::OnCompileCommand(const char* commandLine) {
 
     if (verb.empty()) {
         if (listening_) {
-            say("Listening on " + bindAddress_ + ":" + std::to_string(server_.port()) + ", " +
-                std::to_string(server_.clientCount()) + " display(s) connected");
+            say("Listening on " + bindAddress_ + ":" + std::to_string(server_.port()) +
+                (readOnly_ ? ", read-only, " : ", ") + std::to_string(server_.clientCount()) +
+                " display(s) connected");
         } else {
             say("Not running. Check the settings with .situ port / bind / token");
         }
@@ -297,8 +380,13 @@ bool BridgePlugin::OnCompileCommand(const char* commandLine) {
         if (arg == "none") arg.clear();
         key = kSettingToken;
         label = "Token displays must present to the Situscope bridge";
+    } else if (verb == "readonly" && (arg == "on" || arg == "off")) {
+        arg = arg == "on" ? "1" : "0";
+        key = kSettingReadOnly;
+        label = "Whether the Situscope bridge refuses commands from displays";
     } else {
-        say("Commands: .situ | .situ port <n> | .situ bind <address> | .situ token <secret|none>");
+        say("Commands: .situ | .situ port <n> | .situ bind <address> | .situ token <secret|none>"
+            " | .situ readonly <on|off>");
         return true;
     }
 

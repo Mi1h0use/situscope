@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <vector>
 
 namespace situ {
 namespace {
@@ -60,12 +61,29 @@ public:
         return *this;
     }
 
+    Object& count(const char* key, std::uint64_t value) {
+        this->key(key);
+        out_ += std::to_string(value);
+        return *this;
+    }
+
     Object& number(const char* key, double value, int decimals) {
         this->key(key);
         if (!std::isfinite(value)) value = 0.0;
         char buf[48];
         std::snprintf(buf, sizeof buf, "%.*f", decimals, value);
         out_ += buf;
+        return *this;
+    }
+
+    Object& strList(const char* key, const std::vector<std::string>& values) {
+        this->key(key);
+        out_.push_back('[');
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i) out_.push_back(',');
+            appendEscaped(out_, values[i]);
+        }
+        out_.push_back(']');
         return *this;
     }
 
@@ -205,16 +223,64 @@ private:
     size_t i_ = 0;
 };
 
+// UTF-8 to Latin-1. Anything outside Latin-1, or malformed, becomes '?'.
+std::string toLatin1(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();) {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        std::size_t length = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if ((c == 0xC2 || c == 0xC3) && i + 1 < in.size() &&
+            (static_cast<unsigned char>(in[i + 1]) & 0xC0) == 0x80) {
+            out.push_back(static_cast<char>(((c & 0x03) << 6) |
+                                            (static_cast<unsigned char>(in[i + 1]) & 0x3F)));
+        } else {
+            out.push_back('?');
+        }
+        i += length;
+    }
+    return out;
+}
+
+bool unsignedNumber(const std::string& s, std::uint64_t& out) {
+    if (s.empty() || s.size() > 19) return false;
+    std::uint64_t value = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + static_cast<std::uint64_t>(c - '0');
+    }
+    out = value;
+    return true;
+}
+
+bool signedNumber(const std::string& s, int& out) {
+    std::size_t start = (!s.empty() && s[0] == '-') ? 1 : 0;
+    if (s.size() == start || s.size() - start > 9) return false;
+    long value = 0;
+    for (std::size_t i = start; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        value = value * 10 + (s[i] - '0');
+    }
+    out = static_cast<int>(start ? -value : value);
+    return true;
+}
+
 }  // namespace
 
 std::string helloLine(const std::string& source, const std::string& version,
-                      const std::string& callsign, int transitionAltitudeFt) {
+                      const std::string& callsign, int transitionAltitudeFt, bool commands) {
     Object hello("hello");
     hello.integer("protocol", kProtocolVersion)
         .str("source", source)
         .str("version", version)
         .optStr("callsign", callsign);
     if (transitionAltitudeFt > 0) hello.integer("transition_altitude_ft", transitionAltitudeFt);
+    if (commands) hello.strList("capabilities", {"commands"});
     return hello.done();
 }
 
@@ -280,6 +346,14 @@ std::string errorLine(const std::string& message) {
     return Object("error").str("message", message).done();
 }
 
+std::string aselLine(const std::string& callsign) {
+    return Object("asel").optStr("callsign", callsign).done();
+}
+
+std::string resultLine(std::uint64_t id, bool ok, const std::string& message) {
+    return Object("result").count("id", id).boolean("ok", ok).optStr("message", message).done();
+}
+
 bool parseClientHello(const std::string& line, ClientHello& out) {
     std::map<std::string, std::string> fields;
     if (!FlatParser(line).parse(fields)) return false;
@@ -293,6 +367,67 @@ bool parseClientHello(const std::string& line, ClientHello& out) {
     it = fields.find("token");
     if (it != fields.end()) out.token = it->second;
     return true;
+}
+
+ParseResult parseCommand(const std::string& line, Command& out, std::string& error) {
+    out = Command{};
+    error.clear();
+    std::map<std::string, std::string> fields;
+    if (!FlatParser(line).parse(fields)) return ParseResult::Ignore;
+    auto field = [&fields](const char* key) -> const std::string* {
+        auto it = fields.find(key);
+        return it == fields.end() ? nullptr : &it->second;
+    };
+    const std::string* type = field("type");
+    const std::string* id = field("id");
+    if (!type || *type == "hello" || !id || !unsignedNumber(*id, out.id)) {
+        return ParseResult::Ignore;
+    }
+
+    const std::string* callsign = field("callsign");
+    if (callsign) out.callsign = toLatin1(*callsign);
+
+    using Kind = Command::Kind;
+    if (*type == "select") {
+        out.kind = Kind::Select;
+    } else if (*type == "track") {
+        out.kind = Kind::Track;
+    } else if (*type == "release") {
+        out.kind = Kind::Release;
+    } else if (*type == "handoff") {
+        const std::string* action = field("action");
+        const std::string* to = field("to");
+        if (to) out.to = toLatin1(*to);
+        if (action && *action == "initiate") {
+            out.kind = Kind::HandoffInitiate;
+        } else if (action && *action == "accept") {
+            out.kind = Kind::HandoffAccept;
+        } else if (action && *action == "refuse") {
+            out.kind = Kind::HandoffRefuse;
+        } else {
+            error = "unknown handoff action";
+            return ParseResult::Invalid;
+        }
+    } else if (*type == "set_cleared_altitude") {
+        const std::string* altitude = field("altitude_ft");
+        if (!altitude || !signedNumber(*altitude, out.altitudeFt)) {
+            error = "missing or invalid altitude_ft";
+            return ParseResult::Invalid;
+        }
+        out.kind = Kind::SetClearedAltitude;
+    } else if (*type == "set_scratchpad") {
+        const std::string* text = field("text");
+        if (text) out.text = toLatin1(*text);
+        out.kind = Kind::SetScratchpad;
+    } else {
+        error = "unsupported command " + toLatin1(*type);
+        return ParseResult::Invalid;
+    }
+    if (out.callsign.empty()) {
+        error = "missing callsign";
+        return ParseResult::Invalid;
+    }
+    return ParseResult::Command;
 }
 
 }  // namespace situ

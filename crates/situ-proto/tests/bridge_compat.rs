@@ -7,8 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use situ_proto::{
-    decode_server, encode, ClientHello, ClientMessage, EntityKind, FlightPlanState, ServerMessage,
-    PROTOCOL_VERSION,
+    decode_server, encode, AircraftCommand, ClientHello, ClientMessage, EntityKind,
+    FlightPlanState, ServerMessage, SetClearedAltitude, CLEARED_ILS, PROTOCOL_VERSION,
 };
 
 /// Output of `plugin/tests/fixture_gen`, committed; CI fails if it is stale.
@@ -21,7 +21,7 @@ fn parses_messages_written_by_the_bridge() {
         .lines()
         .map(|l| decode_server(l).unwrap_or_else(|e| panic!("{l}: {e}")))
         .collect();
-    assert_eq!(msgs.len(), 11);
+    assert_eq!(msgs.len(), 15);
     assert!(
         !msgs.contains(&ServerMessage::Unknown),
         "every sample must be understood"
@@ -33,6 +33,7 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(hello.protocol, PROTOCOL_VERSION);
     assert_eq!(hello.callsign, "MTL_CTR");
     assert_eq!(hello.transition_altitude_ft, 18000);
+    assert!(hello.accepts_commands());
 
     let ServerMessage::Controller(c) = &msgs[1] else {
         panic!("{:?}", msgs[1])
@@ -60,6 +61,11 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(t.track_deg, 271.5);
     assert!(t.mode_c);
 
+    let ServerMessage::FlightPlan(f) = &msgs[4] else {
+        panic!("{:?}", msgs[4])
+    };
+    assert_eq!(f.cleared_altitude_ft, CLEARED_ILS);
+
     let ServerMessage::Target(t) = &msgs[5] else {
         panic!("{:?}", msgs[5])
     };
@@ -81,7 +87,24 @@ fn parses_messages_written_by_the_bridge() {
         (r.kind, r.callsign.as_str()),
         (EntityKind::Aircraft, "CFABC")
     );
-    assert_eq!(msgs[10], ServerMessage::Synced);
+    let ServerMessage::Asel(a) = &msgs[9] else {
+        panic!("{:?}", msgs[9])
+    };
+    assert_eq!(a.callsign, "ACA123");
+    let ServerMessage::Asel(a) = &msgs[10] else {
+        panic!("{:?}", msgs[10])
+    };
+    assert_eq!(a.callsign, "");
+    let ServerMessage::Result(r) = &msgs[11] else {
+        panic!("{:?}", msgs[11])
+    };
+    assert_eq!((r.id, r.ok), (u64::MAX, false));
+    assert_eq!(r.message, "tracked by TOR_CTR");
+    let ServerMessage::Result(r) = &msgs[12] else {
+        panic!("{:?}", msgs[12])
+    };
+    assert!(r.ok && r.message.is_empty());
+    assert_eq!(msgs[14], ServerMessage::Synced);
 }
 
 struct Bridge {
@@ -92,9 +115,13 @@ struct Bridge {
 impl Bridge {
     /// Starts the bridge's own server in its test harness, if one was built.
     fn start(token: &str) -> Option<Bridge> {
+        Self::start_with(&[token])
+    }
+
+    fn start_with(args: &[&str]) -> Option<Bridge> {
         let exe = std::env::var_os("SITU_BRIDGE_SELFTEST")?;
         let mut child = Command::new(exe)
-            .arg(token)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -113,11 +140,18 @@ impl Bridge {
     }
 
     fn connect(&self, hello: &str) -> BufReader<TcpStream> {
+        self.connect_and_send(&[hello.to_owned()])
+    }
+
+    /// Sends all `lines` at once, as one write.
+    fn connect_and_send(&self, lines: &[String]) -> BufReader<TcpStream> {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        writeln!(stream, "{hello}").unwrap();
+        let mut text = lines.join("\n");
+        text.push('\n');
+        stream.write_all(text.as_bytes()).unwrap();
         BufReader::new(stream)
     }
 }
@@ -164,13 +198,15 @@ fn bridge_server_session() {
             msg => dump.push(msg),
         }
     }
-    // Controller, plus plan and target for ACA123. CFABC was removed before
-    // we connected and each entity appears once despite being published twice.
-    assert_eq!(dump.len(), 3, "{dump:?}");
+    // Controller, plan and target for ACA123, and the ASEL. CFABC was removed
+    // before we connected and each entity appears once despite being
+    // published twice.
+    assert_eq!(dump.len(), 4, "{dump:?}");
     assert!(dump.iter().all(|m| match m {
         ServerMessage::Controller(c) => c.callsign == "MTL_CTR",
         ServerMessage::FlightPlan(f) => f.callsign == "ACA123",
         ServerMessage::Target(t) => t.callsign == "ACA123",
+        ServerMessage::Asel(a) => a.callsign == "ACA123",
         _ => false,
     }));
 
@@ -224,4 +260,80 @@ fn bridge_server_refuses_bad_clients() {
     }
     let mut reader = bridge.connect(&hello("sesame"));
     assert!(matches!(next(&mut reader), Some(ServerMessage::Hello(_))));
+}
+
+fn select(id: u64, callsign: &str) -> String {
+    encode(&ClientMessage::Select(AircraftCommand {
+        id,
+        callsign: callsign.into(),
+    }))
+}
+
+/// Reads until the result of command `id`, skipping everything else.
+fn result_of(reader: &mut BufReader<TcpStream>, id: u64) -> situ_proto::CommandResult {
+    loop {
+        match next(reader).expect("stream ended before the result") {
+            ServerMessage::Result(r) if r.id == id => return r,
+            ServerMessage::Result(r) => panic!("unexpected result {r:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn bridge_server_answers_commands() {
+    let Some(bridge) = Bridge::start("") else {
+        eprintln!("SITU_BRIDGE_SELFTEST not set, skipping");
+        return;
+    };
+    // Commands sent together with the hello still come after the dump.
+    let mut reader = bridge.connect_and_send(&[
+        hello(""),
+        select(1, "ACA123"),
+        select(2, "NOBODY"),
+        r#"{"type":"track","callsign":"ACA123"}"#.to_owned(),
+        r#"{"type":"warp","id":3,"callsign":"ACA123"}"#.to_owned(),
+        encode(&ClientMessage::SetClearedAltitude(SetClearedAltitude {
+            id: 4,
+            callsign: "ACA123".into(),
+            altitude_ft: 24000,
+        })),
+    ]);
+    assert!(matches!(next(&mut reader), Some(ServerMessage::Hello(_))));
+    while next(&mut reader) != Some(ServerMessage::Synced) {}
+
+    // The malformed one is answered straight away, the rest by the plugin
+    // side in order. The one without an id gets no answer at all.
+    let mut results = Vec::new();
+    while results.len() < 4 {
+        if let Some(ServerMessage::Result(r)) = next(&mut reader) {
+            results.push(r);
+        }
+    }
+    results.sort_by_key(|r| r.id);
+    assert_eq!(
+        results.iter().map(|r| (r.id, r.ok)).collect::<Vec<_>>(),
+        [(1, true), (2, false), (3, false), (4, true)]
+    );
+    assert_eq!(results[1].message, "not found");
+
+    // Results go only to the display that asked.
+    let mut other = bridge.connect(&hello(""));
+    while next(&mut other) != Some(ServerMessage::Synced) {}
+    writeln!(reader.get_mut(), "{}", select(5, "ACA123")).unwrap();
+    assert!(result_of(&mut reader, 5).ok);
+    writeln!(other.get_mut(), "{}", select(6, "ACA123")).unwrap();
+    assert!(result_of(&mut other, 6).ok);
+}
+
+#[test]
+fn read_only_bridge_refuses_commands() {
+    let Some(bridge) = Bridge::start_with(&["", "readonly"]) else {
+        eprintln!("SITU_BRIDGE_SELFTEST not set, skipping");
+        return;
+    };
+    let mut reader = bridge.connect_and_send(&[hello(""), select(1, "ACA123")]);
+    let r = result_of(&mut reader, 1);
+    assert!(!r.ok);
+    assert!(r.message.contains("read-only"), "{}", r.message);
 }

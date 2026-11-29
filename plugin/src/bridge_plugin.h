@@ -1,6 +1,7 @@
 // The EuroScope side of the bridge: copies what EuroScope knows into
-// protocol messages and hands them to the server. Deliberately does nothing
-// else, so there is very little here that can go wrong inside EuroScope.
+// protocol messages and hands them to the server, and carries out the
+// commands displays send. Deliberately does nothing else, so there is very
+// little here that can go wrong inside EuroScope.
 #pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -46,6 +47,9 @@ private:
     void publishController(EuroScopePlugIn::CController& controller);
     void sweep();
     std::string currentHello();
+    void publishAsel();
+    void runCommands();
+    std::string execute(const Command& command);
 
     Server server_;
     std::string myCallsign_;
@@ -54,6 +58,7 @@ private:
     std::map<std::string, std::chrono::steady_clock::time_point> targetSeen_;
     std::string bindAddress_;
     bool listening_ = false;
+    bool readOnly_ = false;
 };
 
 }  // namespace situ

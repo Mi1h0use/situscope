@@ -12,7 +12,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#include "../protocol/messages.h"
 
 namespace situ {
 
@@ -23,6 +26,13 @@ public:
         unsigned short port = 0;  // 0 picks a free port, see port()
         std::string token;        // empty: no token required
         std::string helloLine;
+        bool acceptCommands = false;  // otherwise commands are refused
+    };
+
+    // A command received from a display, with who to answer.
+    struct Inbound {
+        std::uint64_t client = 0;
+        Command command;
     };
 
     Server() = default;
@@ -49,9 +59,17 @@ public:
     // sends `line` (the removal notice) if anything was actually forgotten.
     void remove(const std::string& keyPrefix, const std::string& line);
 
+    // Takes the commands received since the last call, oldest first.
+    std::vector<Inbound> takeCommands();
+
+    // Sends `line` to one display only, after anything already published.
+    void reply(std::uint64_t client, const std::string& line);
+
 private:
     struct Client;
     void run();
+    void readLines(Client& client, std::vector<Client*>& newlyGreeted,
+                   std::vector<Inbound>& received, std::size_t alreadyQueued);
 
     Config config_;
     unsigned short port_ = 0;
@@ -65,6 +83,8 @@ private:
     std::vector<std::string> pending_;          // guarded by mutex_
     std::string hello_;                         // guarded by mutex_
     bool resync_ = false;                       // guarded by mutex_
+    std::vector<Inbound> inbound_;              // guarded by mutex_
+    std::vector<std::pair<std::uint64_t, std::string>> replies_;  // guarded by mutex_
 };
 
 }  // namespace situ

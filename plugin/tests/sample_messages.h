@@ -49,6 +49,7 @@ inline std::vector<Sample> sampleMessages() {
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";
+    minimal.clearedAltitudeFt = 1;  // cleared ILS approach
 
     Controller controller;
     controller.callsign = "MTL_CTR";
@@ -59,7 +60,7 @@ inline std::vector<Sample> sampleMessages() {
     controller.name = "Ren\xE9 L\xE9vesque";
 
     return {
-        {"", helloLine("euroscope-bridge", "0.1.0", "MTL_CTR", 18000)},
+        {"", helloLine("euroscope-bridge", "0.1.0", "MTL_CTR", 18000, true)},
         {"c:MTL_CTR", toLine(controller)},
         {"a:ACA123:f", toLine(plan)},
         {"a:ACA123:t", toLine(target)},
@@ -68,6 +69,10 @@ inline std::vector<Sample> sampleMessages() {
         {"", removeTargetLine("ACA123")},
         {"", removeAircraftLine("CFABC")},
         {"", removeControllerLine("MTL_CTR")},
+        {"asel", aselLine("ACA123")},
+        {"", aselLine("")},
+        {"", resultLine(18446744073709551615ull, false, "tracked by TOR_CTR")},
+        {"", resultLine(2, true, "")},
         {"", errorLine("invalid token")},
         {"", syncedLine()},
     };

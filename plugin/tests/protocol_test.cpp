@@ -40,6 +40,53 @@ int main() {
     CHECK(!situ::parseClientHello(R"({"type":"hello","token":"unterminated)", hello));
     CHECK(!situ::parseClientHello(R"({"type":"hello","token":"bad\u12"})", hello));
 
+    // Commands.
+    situ::Command cmd;
+    std::string error;
+    using situ::ParseResult;
+    using Kind = situ::Command::Kind;
+    CHECK(situ::parseCommand(R"({"type":"select","id":12,"callsign":"ACA123"})", cmd, error) ==
+          ParseResult::Command);
+    CHECK(cmd.kind == Kind::Select && cmd.id == 12 && cmd.callsign == "ACA123");
+    CHECK(situ::parseCommand(
+              R"({"type":"handoff","id":3,"callsign":"ACA123","action":"initiate","to":"TOR_CTR"})",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::HandoffInitiate && cmd.to == "TOR_CTR");
+    CHECK(situ::parseCommand(R"({"type":"handoff","id":4,"callsign":"A","action":"refuse"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::HandoffRefuse);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_cleared_altitude","id":5,"callsign":"A","altitude_ft":24000})", cmd,
+              error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetClearedAltitude && cmd.altitudeFt == 24000);
+    // UTF-8 becomes Latin-1; what Latin-1 cannot hold becomes '?'.
+    CHECK(situ::parseCommand(
+              "{\"type\":\"set_scratchpad\",\"id\":6,\"callsign\":\"A\",\"text\":\"\xC3\xA9t\xE2\x82\xAC\"}",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetScratchpad && cmd.text == "\xE9t?");
+
+    // Without an id there is nobody to answer; a repeated hello is ignored.
+    CHECK(situ::parseCommand(R"({"type":"track","callsign":"A"})", cmd, error) == ParseResult::Ignore);
+    CHECK(situ::parseCommand(R"({"type":"track","id":-1,"callsign":"A"})", cmd, error) ==
+          ParseResult::Ignore);
+    CHECK(situ::parseCommand(R"({"type":"hello","id":1,"protocol":1})", cmd, error) ==
+          ParseResult::Ignore);
+    CHECK(situ::parseCommand("garbage", cmd, error) == ParseResult::Ignore);
+
+    // With an id, a bad command is answered.
+    CHECK(situ::parseCommand(R"({"type":"warp","id":7,"callsign":"A"})", cmd, error) ==
+          ParseResult::Invalid);
+    CHECK(cmd.id == 7 && !error.empty());
+    CHECK(situ::parseCommand(R"({"type":"track","id":8})", cmd, error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"handoff","id":9,"callsign":"A","action":"steal"})", cmd,
+                             error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_cleared_altitude","id":10,"callsign":"A","altitude_ft":"high"})", cmd,
+              error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_cleared_altitude","id":11,"callsign":"A","altitude_ft":1.5})", cmd,
+              error) == ParseResult::Invalid);
+
     // Output is always a single line, whatever the input contains.
     situ::FlightPlan plan;
     plan.callsign = "A\nB";

@@ -5,6 +5,7 @@
 // format is docs/protocol.md; the Rust side lives in crates/situ-proto.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace situ {
@@ -55,8 +56,10 @@ struct Controller {
 // Each function returns one JSON object without a trailing newline.
 // Input strings are taken as Windows-1252 / Latin-1, which is what EuroScope
 // hands out, and are emitted as valid UTF-8 JSON.
+// `commands` adds the "commands" capability.
 std::string helloLine(const std::string& source, const std::string& version,
-                      const std::string& callsign, int transitionAltitudeFt = 0);
+                      const std::string& callsign, int transitionAltitudeFt = 0,
+                      bool commands = false);
 std::string toLine(const Target& target);
 std::string toLine(const FlightPlan& flightPlan);
 std::string toLine(const Controller& controller);
@@ -65,6 +68,9 @@ std::string removeTargetLine(const std::string& callsign);
 std::string removeControllerLine(const std::string& callsign);
 std::string syncedLine();
 std::string errorLine(const std::string& message);
+// `callsign` empty: nothing selected.
+std::string aselLine(const std::string& callsign);
+std::string resultLine(std::uint64_t id, bool ok, const std::string& message);
 
 struct ClientHello {
     int protocol = 0;
@@ -75,5 +81,35 @@ struct ClientHello {
 // Parses the first line a display sends. Returns false unless the line is a
 // JSON object with "type":"hello". Unknown fields are ignored.
 bool parseClientHello(const std::string& line, ClientHello& out);
+
+// A command from a display. Strings are converted to Latin-1 for EuroScope;
+// characters it cannot hold become '?'.
+struct Command {
+    enum class Kind {
+        Select,
+        Track,
+        Release,
+        HandoffInitiate,
+        HandoffAccept,
+        HandoffRefuse,
+        SetClearedAltitude,
+        SetScratchpad,
+    };
+    Kind kind = Kind::Select;
+    std::uint64_t id = 0;
+    std::string callsign;
+    std::string to;       // HandoffInitiate
+    int altitudeFt = 0;   // SetClearedAltitude
+    std::string text;     // SetScratchpad
+};
+
+enum class ParseResult {
+    Command,  // `out` is ready to run
+    Ignore,   // not a command (a repeated hello, or no id to answer)
+    Invalid,  // answer `out.id` with `error`
+};
+
+// Parses a line a display sends after its hello.
+ParseResult parseCommand(const std::string& line, Command& out, std::string& error);
 
 }  // namespace situ

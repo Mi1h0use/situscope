@@ -54,7 +54,10 @@ constexpr std::size_t kMaxClients = 8;
 constexpr auto kHelloTimeout = std::chrono::seconds(5);
 // A display that falls this far behind is dropped rather than buffered forever.
 constexpr std::size_t kMaxOutputBuffer = 8u * 1024 * 1024;
-constexpr std::size_t kMaxHelloLine = 4096;
+// Longest line a display may send.
+constexpr std::size_t kMaxLine = 4096;
+// Commands waiting for EuroScope beyond this are refused.
+constexpr std::size_t kMaxQueuedCommands = 64;
 
 bool sameToken(const std::string& a, const std::string& b) {
     // Constant time for equal lengths, so the token cannot be guessed
@@ -68,6 +71,7 @@ bool sameToken(const std::string& a, const std::string& b) {
 }  // namespace
 
 struct Server::Client {
+    std::uint64_t id = 0;
     socket_t socket = kInvalid;
     bool greeted = false;
     bool closeAfterFlush = false;
@@ -129,6 +133,8 @@ bool Server::start(const Config& config, std::string& error) {
         hello_ = config.helloLine;
         cache_.clear();
         pending_.clear();
+        inbound_.clear();
+        replies_.clear();
     }
     listenSocket_ = static_cast<std::intptr_t>(s);
     running_ = true;
@@ -174,9 +180,82 @@ void Server::remove(const std::string& keyPrefix, const std::string& line) {
     if (removed) pending_.push_back(line);
 }
 
+std::vector<Server::Inbound> Server::takeCommands() {
+    std::vector<Inbound> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.swap(inbound_);
+    return out;
+}
+
+void Server::reply(std::uint64_t client, const std::string& line) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    replies_.emplace_back(client, line);
+}
+
+// Handles every complete line a display has sent: first its hello, then
+// commands. Stops right after a successful hello, because the display must
+// get its state dump before any answer to a command.
+void Server::readLines(Client& c, std::vector<Client*>& newlyGreeted,
+                       std::vector<Inbound>& received, std::size_t alreadyQueued) {
+    std::size_t start = 0;
+    while (!c.closeAfterFlush) {
+        auto newline = c.input.find('\n', start);
+        if (newline == std::string::npos) break;
+        std::string line = c.input.substr(start, newline - start);
+        start = newline + 1;
+
+        if (!c.greeted) {
+            ClientHello hello;
+            std::string refusal;
+            if (!parseClientHello(line, hello)) {
+                refusal = "expected a hello message";
+            } else if (hello.protocol != kProtocolVersion) {
+                refusal = "unsupported protocol version " + std::to_string(hello.protocol) +
+                          ", this bridge speaks " + std::to_string(kProtocolVersion);
+            } else if (!config_.token.empty() && !sameToken(hello.token, config_.token)) {
+                refusal = "invalid token";
+            }
+            if (refusal.empty()) {
+                newlyGreeted.push_back(&c);
+            } else {
+                c.output = errorLine(refusal) + "\n";
+                c.closeAfterFlush = true;
+            }
+            break;
+        }
+
+        Inbound in;
+        in.client = c.id;
+        std::string error;
+        switch (parseCommand(line, in.command, error)) {
+            case ParseResult::Ignore:
+                continue;
+            case ParseResult::Invalid:
+                break;
+            case ParseResult::Command:
+                if (!config_.acceptCommands) {
+                    error = "the bridge is read-only";
+                } else if (alreadyQueued + received.size() >= kMaxQueuedCommands) {
+                    error = "the bridge is busy, try again";
+                } else {
+                    received.push_back(std::move(in));
+                    continue;
+                }
+                break;
+        }
+        c.output += resultLine(in.command.id, false, error) + "\n";
+    }
+    c.input.erase(0, start);
+    if (c.input.size() > kMaxLine) {
+        c.input.clear();
+        c.closeAfterFlush = true;
+    }
+}
+
 void Server::run() {
     const socket_t listener = static_cast<socket_t>(listenSocket_);
     std::vector<std::unique_ptr<Client>> clients;
+    std::uint64_t nextClientId = 0;
 
     while (running_) {
         fd_set readSet, writeSet;
@@ -208,60 +287,49 @@ void Server::run() {
                     setsockopt(s, IPPROTO_TCP, TCP_NODELAY,
                                reinterpret_cast<const char*>(&nodelay), sizeof nodelay);
                     auto c = std::make_unique<Client>();
+                    c->id = ++nextClientId;
                     c->socket = s;
                     clients.push_back(std::move(c));
                 }
             }
         }
 
-        // Read. Displays only say hello for now; later input is discarded.
+        // Read.
+        std::size_t alreadyQueued = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            alreadyQueued = inbound_.size();
+        }
         std::vector<Client*> newlyGreeted;
+        std::vector<Inbound> received;
         for (auto& c : clients) {
-            if (!FD_ISSET(c->socket, &readSet)) continue;
-            char buf[2048];
-            auto n = recv(c->socket, buf, sizeof buf, 0);
-            if (n == 0 || (n < 0 && !wouldBlock())) {
-                c->closeAfterFlush = true;
-                c->output.clear();
-                continue;
-            }
-            if (n < 0 || c->greeted || c->closeAfterFlush) continue;
-            c->input.append(buf, static_cast<std::size_t>(n));
-            auto newline = c->input.find('\n');
-            if (newline == std::string::npos) {
-                if (c->input.size() > kMaxHelloLine) {
+            if (c->closeAfterFlush) continue;
+            if (FD_ISSET(c->socket, &readSet)) {
+                char buf[2048];
+                auto n = recv(c->socket, buf, sizeof buf, 0);
+                if (n == 0 || (n < 0 && !wouldBlock())) {
                     c->closeAfterFlush = true;
+                    c->output.clear();
+                    continue;
                 }
-                continue;
+                if (n > 0) c->input.append(buf, static_cast<std::size_t>(n));
             }
-            ClientHello hello;
-            std::string refusal;
-            if (!parseClientHello(c->input.substr(0, newline), hello)) {
-                refusal = "expected a hello message";
-            } else if (hello.protocol != kProtocolVersion) {
-                refusal = "unsupported protocol version " + std::to_string(hello.protocol) +
-                          ", this bridge speaks " + std::to_string(kProtocolVersion);
-            } else if (!config_.token.empty() && !sameToken(hello.token, config_.token)) {
-                refusal = "invalid token";
-            }
-            c->input.clear();
-            if (refusal.empty()) {
-                newlyGreeted.push_back(c.get());
-            } else {
-                c->output = errorLine(refusal) + "\n";
-                c->closeAfterFlush = true;
-            }
+            // Also runs without new data: lines held back behind a hello.
+            readLines(*c, newlyGreeted, received, alreadyQueued);
         }
 
         // Take the queue and, in the same critical section, the state dump for
         // displays that just said hello. The dump already reflects everything
         // in the queue, so those displays must not get the queue as well.
         std::vector<std::string> queue;
+        std::vector<std::pair<std::uint64_t, std::string>> replies;
         std::string dump;
         bool resync = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            for (auto& in : received) inbound_.push_back(std::move(in));
             queue.swap(pending_);
+            replies.swap(replies_);
             resync = resync_;
             resync_ = false;
             if (!newlyGreeted.empty() || resync) {
@@ -291,6 +359,13 @@ void Server::run() {
         for (Client* c : newlyGreeted) {
             c->output = dump;
             c->greeted = true;
+        }
+        for (auto& r : replies) {
+            for (auto& c : clients) {
+                if (c->id != r.first || !c->greeted || c->closeAfterFlush) continue;
+                c->output += r.second;
+                c->output += '\n';
+            }
         }
 
         // Write whatever each socket will take right now.

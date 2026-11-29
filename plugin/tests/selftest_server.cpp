@@ -1,11 +1,12 @@
 // Runs the bridge server outside EuroScope with a few sample messages, so
 // the network side can be exercised end to end on any platform.
 //
-//   selftest_server [token]
+//   selftest_server [token] [readonly]
 //
 // Prints "PORT <n>" once listening. After a display has connected and been
 // brought up to date it publishes one more target update, to cover the live
-// path as well as the initial dump. Exits when stdin is closed.
+// path as well as the initial dump. Commands about ACA123 succeed, a select
+// also publishes the ASEL, anything else fails. Exits when stdin is closed.
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -20,6 +21,7 @@ int main(int argc, char** argv) {
     situ::Server::Config config;
     config.port = 0;
     config.token = argc > 1 ? argv[1] : "";
+    config.acceptCommands = !(argc > 2 && std::string(argv[2]) == "readonly");
     const auto samples = situ::sampleMessages();
     config.helloLine = samples.front().line;
 
@@ -58,6 +60,15 @@ int main(int argc, char** argv) {
                 server.publish("a:LIVE1:t", situ::toLine(t), false);
             }
             seen = now;
+
+            for (const auto& in : server.takeCommands()) {
+                const bool known = in.command.callsign == "ACA123";
+                if (known && in.command.kind == situ::Command::Kind::Select) {
+                    server.publish("asel", situ::aselLine(in.command.callsign), true);
+                }
+                server.reply(in.client,
+                             situ::resultLine(in.command.id, known, known ? "" : "not found"));
+            }
         }
     });
     live.detach();
