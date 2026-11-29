@@ -306,14 +306,14 @@ const LIST_FONT: f32 = 14.0;
 const BUTTON_FONT: f32 = 10.0;
 const TITLE_FONT: f32 = 11.0;
 
-const HEADER_TOP_LINE: Color = [128, 154, 146];
-const HEADER_TOP: Color = [17, 65, 55];
-const HEADER_BOTTOM: Color = [11, 65, 54];
-const HEADER_EDGE: [Color; 2] = [[12, 49, 41], [9, 35, 29]];
-const BUTTON_EDGE: Color = [14, 49, 41];
-const BUTTON_LIGHT: Color = [77, 112, 105];
-const HEADER_TEXT: Color = [220, 223, 222];
-const BODY: Color = [30, 29, 28];
+const HEADER_TOP_LINE: Color = [125, 154, 148];
+const HEADER_FILL: Color = [11, 65, 54];
+const HEADER_EDGE: [Color; 2] = [[8, 48, 40], [5, 34, 28]];
+const BUTTON_EDGE: Color = [8, 48, 40];
+const BUTTON_LIGHT: Color = [73, 113, 105];
+/// Fill of the F and S buttons.
+const BUTTON_FILL: Color = [16, 95, 79];
+const HEADER_TEXT: Color = [220, 230, 228];
 
 /// Width of a list in pixels at scale 1.
 pub fn list_width(config: &ListConfig) -> i32 {
@@ -398,17 +398,10 @@ pub fn draw(
         }
     };
     let w = list_width(config);
-    let h = list_height(config, rows.len());
 
-    // Body, then header.
-    if !config.header_only {
-        fill(list, [x, y + HEADER_HEIGHT, x + w, y + h], BODY);
-    }
+    // Header; the body has no background of its own.
     fill(list, [x, y, x + w, y + 1], HEADER_TOP_LINE);
-    for i in 0..8 {
-        let c = lerp(HEADER_TOP, HEADER_BOTTOM, i as f32 / 7.0);
-        fill(list, [x, y + 1 + i, x + w, y + 2 + i], c);
-    }
+    fill(list, [x, y + 1, x + w, y + 9], HEADER_FILL);
     fill(list, [x, y + 9, x + w, y + 10], HEADER_EDGE[0]);
     fill(list, [x, y + 10, x + w, y + 11], HEADER_EDGE[1]);
     parts.push((
@@ -436,6 +429,9 @@ pub fn draw(
             ListPart::Filter(n) => filters.get(*n).copied().unwrap_or(false),
             _ => true,
         };
+        if matches!(part, ListPart::ColumnsButton | ListPart::SetupButton) {
+            fill(list, [bx, y + 1, bx + BUTTON, y + 9], BUTTON_FILL);
+        }
         let lw = fonts().width(Face::EuroScope, BUTTON_FONT, label) as i32;
         let color = if on { HEADER_TEXT } else { [90, 120, 110] };
         text(
@@ -537,11 +533,6 @@ pub fn draw(
         ));
     }
     parts
-}
-
-fn lerp(a: Color, b: Color, t: f32) -> Color {
-    let m = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
-    [m(0), m(1), m(2)]
 }
 
 #[cfg(test)]

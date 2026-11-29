@@ -17,14 +17,14 @@ pub const CHAT_LINES: i32 = 4;
 /// Height of the command line bar.
 pub const COMMAND_HEIGHT: i32 = 21;
 
-const TITLE_TOP_LINE: Color = [160, 141, 124];
-const TITLE_GRADIENT_TOP: Color = [87, 85, 66];
-const TITLE_GRADIENT_BOTTOM: Color = [56, 77, 62];
-const TITLE_EDGE: [Color; 2] = [[52, 64, 50], [48, 52, 39]];
-const DIVIDER_DARK: Color = [55, 63, 51];
-const DIVIDER_LIGHT: Color = [106, 114, 102];
+/// The same palette as the list headers.
+const TITLE_TOP_LINE: Color = [125, 154, 148];
+const TITLE_FILL: Color = [11, 65, 54];
+const TITLE_EDGE: [Color; 2] = [[8, 48, 40], [5, 34, 28]];
+const DIVIDER_DARK: Color = [8, 48, 40];
+const DIVIDER_LIGHT: Color = [73, 113, 105];
 /// Fill of a title bar toggle that is on.
-const TOGGLE_ON: Color = [61, 100, 81];
+const TOGGLE_ON: Color = [16, 95, 79];
 const TITLE_TEXT: Color = [255, 255, 255];
 const ICON_ORANGE: Color = [242, 120, 57];
 
@@ -32,7 +32,8 @@ const CHAT_TEXT: Color = [255, 255, 255];
 const CHAT_UNREAD: Color = [0, 255, 255];
 const COMMAND_BAR: Color = [240, 240, 240];
 const COMMAND_BOX: Color = [255, 255, 255];
-const COMMAND_BORDER: Color = [130, 135, 144];
+const COMMAND_BORDER: Color = [160, 160, 160];
+const COMMAND_BORDER_INNER: Color = [105, 105, 105];
 const COMMAND_TEXT: Color = [0, 0, 0];
 
 /// Height of the chat area below the radar.
@@ -136,13 +137,9 @@ pub fn draw_title_bar(
     let mut p = Painter { list, s: scale };
     let w = (width as f32 / scale) as i32;
 
-    // Background: light top line, vertical gradient, dark bottom edge.
+    // Background: light top line, flat fill, dark bottom edge.
     p.fill([0, 0, w, 1], TITLE_TOP_LINE);
-    for y in 1..22 {
-        let t = (y - 1) as f32 / 20.0;
-        let c = lerp(TITLE_GRADIENT_TOP, TITLE_GRADIENT_BOTTOM, t);
-        p.fill([0, y, w, y + 1], c);
-    }
+    p.fill([0, 1, w, 22], TITLE_FILL);
     p.fill([0, 22, w, 23], TITLE_EDGE[0]);
     p.fill([0, 23, w, 24], TITLE_EDGE[1]);
 
@@ -414,8 +411,8 @@ pub fn draw_chat(list: &mut DisplayList, width: i32, height: i32, scale: f32, ch
     p.fill([0, command_top, w, h], COMMAND_BAR);
     let label = "Message";
     let label_w = fonts().width(Face::Segoe, 15.0, label) as i32;
-    let box_l = 106;
-    let box_r = (box_l + 466).min(w - label_w - 8);
+    let box_l = 105;
+    let box_r = (box_l + 468).min(w - label_w - 8);
     p.text(
         box_l - label_w - 1,
         command_top + 3,
@@ -424,8 +421,13 @@ pub fn draw_chat(list: &mut DisplayList, width: i32, height: i32, scale: f32, ch
         15.0,
         COMMAND_TEXT,
     );
+    // A sunken edit box: grey outer border, darker inner one at top-left.
     p.fill([box_l, command_top + 1, box_r, h - 1], COMMAND_BORDER);
-    p.fill([box_l + 1, command_top + 2, box_r - 1, h - 2], COMMAND_BOX);
+    p.fill(
+        [box_l + 1, command_top + 2, box_r - 1, h - 2],
+        COMMAND_BORDER_INNER,
+    );
+    p.fill([box_l + 2, command_top + 3, box_r - 1, h - 2], COMMAND_BOX);
     p.text(
         box_l + 3,
         command_top + 3,
@@ -442,11 +444,6 @@ pub fn draw_chat(list: &mut DisplayList, width: i32, height: i32, scale: f32, ch
         15.0,
         COMMAND_TEXT,
     );
-}
-
-fn lerp(a: Color, b: Color, t: f32) -> Color {
-    let m = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
-    [m(0), m(1), m(2)]
 }
 
 #[cfg(test)]
