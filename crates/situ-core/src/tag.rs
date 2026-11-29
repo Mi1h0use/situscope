@@ -32,7 +32,11 @@ pub fn tag_lines(track: &Track, transition_altitude_ft: i32) -> Vec<String> {
             altitude.push('↓');
         }
     }
-    if let Some(cleared) = fp.map(|f| f.cleared_altitude_ft).filter(|&c| c > 0) {
+    // 1 and 2 are approach clearances, not altitudes.
+    if let Some(cleared) = fp
+        .map(|f| f.cleared_altitude_ft)
+        .filter(|&c| c > situ_proto::CLEARED_VISUAL)
+    {
         if !target.mode_c || hundreds(cleared) != hundreds(level) {
             if !altitude.ends_with(['↑', '↓']) {
                 altitude.push(' ');

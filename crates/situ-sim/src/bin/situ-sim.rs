@@ -3,8 +3,10 @@
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use situ_proto::{Recorded, ServerMessage, DEFAULT_PORT};
-use situ_sim::server::Broadcaster;
+use std::sync::mpsc::RecvTimeoutError;
+
+use situ_proto::{CommandResult, Recorded, ServerMessage, DEFAULT_PORT};
+use situ_sim::server::{Broadcaster, Incoming};
 use situ_sim::Generator;
 
 const USAGE: &str = "\
@@ -68,7 +70,12 @@ fn run() -> Result<(), String> {
 
     let listener =
         TcpListener::bind((bind.as_str(), port)).map_err(|e| format!("bind {bind}:{port}: {e}"))?;
-    let server = Broadcaster::start(listener, &Generator::hello());
+    let hello = if replay.is_some() {
+        Generator::read_only_hello()
+    } else {
+        Generator::hello()
+    };
+    let (server, commands) = Broadcaster::start(listener, &hello);
     eprintln!("situ-sim: listening on {bind}:{port}");
 
     let mut recorder = match record {
@@ -93,6 +100,14 @@ fn run() -> Result<(), String> {
     };
 
     if let Some(path) = replay {
+        let refuser = server.clone();
+        std::thread::spawn(move || {
+            for Incoming { client, command } in commands {
+                if let Some(id) = command.id() {
+                    refuser.reply(client, refused(id, "a replay cannot take commands"));
+                }
+            }
+        });
         let file = std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))?;
         let recs = situ_sim::read_recording(std::io::BufReader::new(file))
             .map_err(|e| format!("{path}: {e}"))?;
@@ -121,12 +136,44 @@ fn run() -> Result<(), String> {
         "situ-sim: {} aircraft, update every {interval}s",
         generator.len()
     );
-    let mut next = Instant::now();
+    let mut next = Instant::now() + Duration::from_secs_f64(interval);
     loop {
-        next += Duration::from_secs_f64(interval);
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
-        for msg in generator.step(interval) {
-            emit(&msg)?;
+        match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Incoming { client, command }) => {
+                let Some(id) = command.id() else {
+                    continue;
+                };
+                let (outcome, updates) = generator.apply(&command);
+                for msg in &updates {
+                    emit(msg)?;
+                }
+                server.reply(
+                    client,
+                    match outcome {
+                        Ok(()) => CommandResult {
+                            id,
+                            ok: true,
+                            message: String::new(),
+                        },
+                        Err(e) => refused(id, &e),
+                    },
+                );
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                next += Duration::from_secs_f64(interval);
+                for msg in generator.step(interval) {
+                    emit(&msg)?;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err("listener stopped".into()),
         }
+    }
+}
+
+fn refused(id: u64, why: &str) -> CommandResult {
+    CommandResult {
+        id,
+        ok: false,
+        message: why.to_owned(),
     }
 }

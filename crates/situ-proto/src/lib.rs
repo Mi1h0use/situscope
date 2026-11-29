@@ -36,10 +36,22 @@ pub enum ServerMessage {
     Synced,
     /// The connection is refused or about to be closed by the bridge.
     Error(ErrorInfo),
+    /// The aircraft currently selected (ASEL) at the source.
+    Asel(Asel),
+    /// Outcome of one command, sent only to the display that sent it.
+    Result(CommandResult),
     /// Any message type this build does not know about.
     #[serde(other)]
     Unknown,
 }
+
+/// Listed in [`ServerHello::capabilities`] when the source accepts commands.
+pub const CAPABILITY_COMMANDS: &str = "commands";
+
+/// `cleared_altitude_ft` value meaning "cleared for an ILS approach".
+pub const CLEARED_ILS: i32 = 1;
+/// `cleared_altitude_ft` value meaning "cleared for a visual approach".
+pub const CLEARED_VISUAL: i32 = 2;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct ServerHello {
@@ -56,6 +68,15 @@ pub struct ServerHello {
     /// 0 when the source does not say.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transition_altitude_ft: i32,
+    /// Optional features, e.g. [`CAPABILITY_COMMANDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+}
+
+impl ServerHello {
+    pub fn accepts_commands(&self) -> bool {
+        self.capabilities.iter().any(|c| c == CAPABILITY_COMMANDS)
+    }
 }
 
 fn is_zero(n: &i32) -> bool {
@@ -143,7 +164,8 @@ pub struct FlightPlan {
     pub route: String,
     #[serde(default)]
     pub cruise_altitude_ft: i32,
-    /// 0 when nothing has been assigned.
+    /// 0 when nothing has been assigned; [`CLEARED_ILS`] and
+    /// [`CLEARED_VISUAL`] are approach clearances, not altitudes.
     #[serde(default)]
     pub cleared_altitude_ft: i32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -196,13 +218,116 @@ pub struct ErrorInfo {
     pub message: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Asel {
+    /// Empty when nothing is selected.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub callsign: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct CommandResult {
+    /// The `id` of the command this answers.
+    pub id: u64,
+    pub ok: bool,
+    /// Why it failed; may also be set on success.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
 /// Messages sent by the display.
+///
+/// Everything but `hello` is a command. Each carries an `id` chosen by the
+/// display, and the bridge answers every command with one
+/// [`ServerMessage::Result`] carrying the same `id`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     Hello(ClientHello),
+    /// Makes the aircraft the ASEL.
+    Select(AircraftCommand),
+    /// Assumes the aircraft.
+    Track(AircraftCommand),
+    /// Releases a tracked aircraft.
+    Release(AircraftCommand),
+    Handoff(Handoff),
+    SetClearedAltitude(SetClearedAltitude),
+    SetScratchpad(SetScratchpad),
     #[serde(other)]
     Unknown,
+}
+
+impl ClientMessage {
+    /// The command id, or `None` for `hello` and unknown messages.
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            ClientMessage::Select(c) | ClientMessage::Track(c) | ClientMessage::Release(c) => {
+                Some(c.id)
+            }
+            ClientMessage::Handoff(c) => Some(c.id),
+            ClientMessage::SetClearedAltitude(c) => Some(c.id),
+            ClientMessage::SetScratchpad(c) => Some(c.id),
+            ClientMessage::Hello(_) | ClientMessage::Unknown => None,
+        }
+    }
+
+    /// The aircraft a command is about.
+    pub fn callsign(&self) -> Option<&str> {
+        match self {
+            ClientMessage::Select(c) | ClientMessage::Track(c) | ClientMessage::Release(c) => {
+                Some(&c.callsign)
+            }
+            ClientMessage::Handoff(c) => Some(&c.callsign),
+            ClientMessage::SetClearedAltitude(c) => Some(&c.callsign),
+            ClientMessage::SetScratchpad(c) => Some(&c.callsign),
+            ClientMessage::Hello(_) | ClientMessage::Unknown => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AircraftCommand {
+    pub id: u64,
+    pub callsign: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffAction {
+    /// Offers the aircraft to `to`.
+    #[default]
+    Initiate,
+    /// Takes an aircraft offered to us.
+    Accept,
+    /// Declines an aircraft offered to us.
+    Refuse,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Handoff {
+    pub id: u64,
+    pub callsign: String,
+    pub action: HandoffAction,
+    /// Controller callsign; only for `initiate`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetClearedAltitude {
+    pub id: u64,
+    pub callsign: String,
+    /// Same encoding as [`FlightPlan::cleared_altitude_ft`]; 0 clears it.
+    pub altitude_ft: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetScratchpad {
+    pub id: u64,
+    pub callsign: String,
+    /// Empty clears it.
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -257,6 +382,16 @@ mod tests {
             version: "0.1.0".into(),
             callsign: "MTL_CTR".into(),
             transition_altitude_ft: 18000,
+            capabilities: vec![CAPABILITY_COMMANDS.into()],
+        }));
+        roundtrip(ServerMessage::Asel(Asel {
+            callsign: "ACA123".into(),
+        }));
+        roundtrip(ServerMessage::Asel(Asel::default()));
+        roundtrip(ServerMessage::Result(CommandResult {
+            id: 7,
+            ok: false,
+            message: "not tracked by you".into(),
         }));
         roundtrip(ServerMessage::Target(Target {
             callsign: "ACA123".into(),
@@ -334,5 +469,68 @@ mod tests {
             decode_client(&line).unwrap(),
             ClientMessage::Hello(_)
         ));
+    }
+
+    #[test]
+    fn command_wire_format() {
+        let cases = [
+            (
+                ClientMessage::Select(AircraftCommand {
+                    id: 1,
+                    callsign: "ACA123".into(),
+                }),
+                r#"{"type":"select","id":1,"callsign":"ACA123"}"#,
+            ),
+            (
+                ClientMessage::Handoff(Handoff {
+                    id: 2,
+                    callsign: "ACA123".into(),
+                    action: HandoffAction::Initiate,
+                    to: "TOR_CTR".into(),
+                }),
+                r#"{"type":"handoff","id":2,"callsign":"ACA123","action":"initiate","to":"TOR_CTR"}"#,
+            ),
+            (
+                ClientMessage::SetClearedAltitude(SetClearedAltitude {
+                    id: 3,
+                    callsign: "ACA123".into(),
+                    altitude_ft: 24000,
+                }),
+                r#"{"type":"set_cleared_altitude","id":3,"callsign":"ACA123","altitude_ft":24000}"#,
+            ),
+            (
+                ClientMessage::SetScratchpad(SetScratchpad {
+                    id: 4,
+                    callsign: "ACA123".into(),
+                    text: "RV".into(),
+                }),
+                r#"{"type":"set_scratchpad","id":4,"callsign":"ACA123","text":"RV"}"#,
+            ),
+        ];
+        for (msg, line) in cases {
+            assert_eq!(encode(&msg), line);
+            assert_eq!(decode_client(line).unwrap(), msg);
+        }
+        assert_eq!(
+            decode_client(r#"{"type":"track","id":9,"callsign":"X"}"#)
+                .unwrap()
+                .id(),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn capabilities() {
+        let old = decode_server(r#"{"type":"hello","protocol":1}"#).unwrap();
+        let ServerMessage::Hello(old) = old else {
+            panic!()
+        };
+        assert!(!old.accepts_commands());
+        let new =
+            decode_server(r#"{"type":"hello","protocol":1,"capabilities":["commands"]}"#).unwrap();
+        let ServerMessage::Hello(new) = new else {
+            panic!()
+        };
+        assert!(new.accepts_commands());
     }
 }

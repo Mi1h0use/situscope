@@ -30,12 +30,39 @@ whatever it knew before.
 
 `token` is required only when the bridge is configured with one.
 
+After `hello`, the display may send commands, if the bridge's `hello` lists
+the `commands` capability. Each carries an `id` chosen by the display:
+
+```json
+{"type":"select","id":1,"callsign":"ACA123"}
+{"type":"track","id":2,"callsign":"ACA123"}
+{"type":"release","id":3,"callsign":"ACA123"}
+{"type":"handoff","id":4,"callsign":"ACA123","action":"initiate","to":"TOR_CTR"}
+{"type":"handoff","id":5,"callsign":"ACA123","action":"accept"}
+{"type":"handoff","id":6,"callsign":"ACA123","action":"refuse"}
+{"type":"set_cleared_altitude","id":7,"callsign":"ACA123","altitude_ft":24000}
+{"type":"set_scratchpad","id":8,"callsign":"ACA123","text":"RV"}
+```
+
+`select` makes the aircraft the ASEL. `track` assumes it, `release` drops
+it. `set_cleared_altitude` takes the same values as `cleared_altitude_ft`
+below; 0 clears it. An empty `text` clears the scratchpad.
+
+The bridge answers every command, to that display only, with a `result`
+carrying the same `id`. Commands are carried out in the order they arrive,
+on EuroScope's own schedule, so a result can take up to a second. Changes
+they cause arrive as ordinary updates, usually before the result.
+
 ## Bridge to display
 
 ```json
 {"type":"hello","protocol":1,"source":"euroscope-bridge","version":"0.1.0","callsign":"MTL_CTR",
- "transition_altitude_ft":18000}
+ "transition_altitude_ft":18000,"capabilities":["commands"]}
 ```
+
+`capabilities` lists optional features; omitted when there are none.
+`commands` means the bridge takes commands; a bridge set to read-only
+leaves it out and refuses them.
 
 `callsign` is the position EuroScope is logged in as; omitted when offline.
 `transition_altitude_ft` is the one set in EuroScope; omitted when unknown.
@@ -63,7 +90,7 @@ pressure, and is what a display shows above the transition altitude.
 
 Flight plan and controller-assigned data. Sent when anything in it changes.
 Empty strings are omitted. `cleared_altitude_ft` is 0 when nothing is
-assigned. `state` is one of `non_concerned`, `notified`, `coordinated`,
+assigned, 1 for a cleared ILS approach and 2 for a cleared visual approach. `state` is one of `non_concerned`, `notified`, `coordinated`,
 `transfer_to_me`, `assumed`, `transfer_from_me`, `redundant`, from the point
 of view of the logged-in position.
 
@@ -83,6 +110,18 @@ An online controller. `facility`: 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP/DEP,
 
 `aircraft` removes both the target and the flight plan of that callsign.
 `target` removes only the position, for an aircraft that stopped reporting.
+
+```json
+{"type":"asel","callsign":"ACA123"}
+```
+
+The aircraft selected in EuroScope. `callsign` is omitted when none is.
+
+```json
+{"type":"result","id":4,"ok":false,"message":"not tracked by you"}
+```
+
+The outcome of a command. `message` says why it failed; it may be omitted.
 
 ```json
 {"type":"synced"}

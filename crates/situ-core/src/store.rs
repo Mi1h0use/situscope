@@ -35,6 +35,8 @@ pub struct TrafficStore {
     controllers: BTreeMap<String, Controller>,
     source: Option<ServerHello>,
     synced: bool,
+    /// Callsign of the selected aircraft at the source, empty if none.
+    asel: String,
 }
 
 impl TrafficStore {
@@ -71,15 +73,29 @@ impl TrafficStore {
             ServerMessage::Controller(c) => {
                 self.controllers.insert(c.callsign.clone(), c);
             }
+            ServerMessage::Asel(a) => {
+                if self.asel == a.callsign {
+                    return false;
+                }
+                self.asel = a.callsign;
+            }
             ServerMessage::Remove(r) => {
                 return match r.kind {
-                    EntityKind::Aircraft => self.tracks.remove(&r.callsign).is_some(),
+                    EntityKind::Aircraft => {
+                        if self.asel == r.callsign {
+                            self.asel.clear();
+                        }
+                        self.tracks.remove(&r.callsign).is_some()
+                    }
                     EntityKind::Target => self.drop_target(&r.callsign),
                     EntityKind::Controller => self.controllers.remove(&r.callsign).is_some(),
                 };
             }
             ServerMessage::Synced => self.synced = true,
-            ServerMessage::Error(_) | ServerMessage::Unknown => return false,
+            // Results belong to whoever sent the command, not to the picture.
+            ServerMessage::Error(_) | ServerMessage::Result(_) | ServerMessage::Unknown => {
+                return false
+            }
         }
         true
     }
@@ -106,6 +122,17 @@ impl TrafficStore {
         self.controllers.clear();
         self.source = None;
         self.synced = false;
+        self.asel.clear();
+    }
+
+    /// The selected aircraft at the source, if any.
+    pub fn asel(&self) -> Option<&str> {
+        Some(self.asel.as_str()).filter(|a| !a.is_empty())
+    }
+
+    /// Whether the source can act on commands.
+    pub fn accepts_commands(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.accepts_commands())
     }
 
     /// Tracks in callsign order.
@@ -255,5 +282,36 @@ mod tests {
         s.apply(ServerMessage::Hello(ServerHello::default()), 73.0);
         assert_eq!(s.tracks().count(), 0);
         assert!(!s.is_synced());
+    }
+
+    #[test]
+    fn asel_follows_the_source() {
+        use situ_proto::Asel;
+        let mut s = TrafficStore::new();
+        assert!(!s.accepts_commands());
+        s.apply(
+            ServerMessage::Hello(ServerHello {
+                capabilities: vec![situ_proto::CAPABILITY_COMMANDS.into()],
+                ..Default::default()
+            }),
+            0.0,
+        );
+        assert!(s.accepts_commands());
+        s.apply(target("A", 45.0), 0.0);
+        let asel = |c: &str| ServerMessage::Asel(Asel { callsign: c.into() });
+        assert!(s.apply(asel("A"), 0.0));
+        assert!(!s.apply(asel("A"), 0.0), "unchanged");
+        assert_eq!(s.asel(), Some("A"));
+        s.apply(
+            ServerMessage::Remove(Remove {
+                kind: EntityKind::Aircraft,
+                callsign: "A".into(),
+            }),
+            1.0,
+        );
+        assert_eq!(s.asel(), None);
+        s.apply(asel("B"), 1.0);
+        s.apply(ServerMessage::Hello(ServerHello::default()), 2.0);
+        assert_eq!(s.asel(), None);
     }
 }

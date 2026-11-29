@@ -5,8 +5,8 @@
 use std::io::BufRead;
 
 use situ_proto::{
-    Controller, FlightPlan, FlightPlanState, Recorded, ServerHello, ServerMessage, Target,
-    PROTOCOL_VERSION,
+    Asel, ClientMessage, Controller, FlightPlan, FlightPlanState, HandoffAction, Recorded,
+    ServerHello, ServerMessage, Target, CAPABILITY_COMMANDS, PROTOCOL_VERSION,
 };
 
 pub mod server;
@@ -14,6 +14,13 @@ pub mod server;
 /// Montréal / Trudeau, the centre of the synthetic traffic.
 pub const CENTER_LAT: f64 = 45.4706;
 pub const CENTER_LON: f64 = -73.7408;
+
+/// The position the simulator is logged in as.
+pub const MY_CALLSIGN: &str = "MTL_CTR";
+/// A neighbour that hands traffic over now and then.
+const NEIGHBOUR: &str = "TOR_CTR";
+/// Simulated seconds between handoffs from the neighbour.
+const HANDOFF_EVERY_S: f64 = 90.0;
 
 const AIRLINES: &[&str] = &[
     "ACA", "WJA", "JZA", "TSC", "POE", "FLE", "CJT", "SKW", "DAL", "AAL",
@@ -71,8 +78,12 @@ struct Aircraft {
 /// Aircraft wandering inside a circle around the centre.
 pub struct Generator {
     rng: Rng,
+    /// Separate from `rng` so commands and handoffs do not change the traffic.
+    events: Rng,
     aircraft: Vec<Aircraft>,
     radius_nm: f64,
+    asel: String,
+    until_handoff_s: f64,
 }
 
 impl Generator {
@@ -115,6 +126,11 @@ impl Generator {
             let squawk = format!("{:04o}", 0o1000 + rng.next() % 0o6000);
             let origin = *rng.pick(AIRPORTS);
             let destination = *rng.pick(AIRPORTS);
+            let state = match rng.next() % 4 {
+                0 => FlightPlanState::Assumed,
+                1 => FlightPlanState::Notified,
+                _ => FlightPlanState::NonConcerned,
+            };
             aircraft.push(Aircraft {
                 plan: FlightPlan {
                     callsign: callsign.clone(),
@@ -130,11 +146,12 @@ impl Generator {
                         0
                     },
                     assigned_squawk: squawk.clone(),
-                    state: match rng.next() % 4 {
-                        0 => FlightPlanState::Assumed,
-                        1 => FlightPlanState::Notified,
-                        _ => FlightPlanState::NonConcerned,
+                    tracking_controller: if state == FlightPlanState::Assumed {
+                        MY_CALLSIGN.into()
+                    } else {
+                        String::new()
                     },
+                    state,
                     ..Default::default()
                 },
                 callsign,
@@ -157,33 +174,61 @@ impl Generator {
         aircraft.dedup_by(|a, b| a.callsign == b.callsign);
         Self {
             rng,
+            events: Rng(seed ^ 0x5eed_5eed_5eed_5eed),
             aircraft,
             radius_nm,
+            asel: String::new(),
+            until_handoff_s: HANDOFF_EVERY_S,
         }
     }
 
+    /// Greeting of a simulator that accepts commands.
     pub fn hello() -> ServerMessage {
+        let ServerMessage::Hello(mut hello) = Self::read_only_hello() else {
+            unreachable!()
+        };
+        hello.capabilities = vec![CAPABILITY_COMMANDS.into()];
+        ServerMessage::Hello(hello)
+    }
+
+    /// Greeting for a replay, which cannot act on commands.
+    pub fn read_only_hello() -> ServerMessage {
         ServerMessage::Hello(ServerHello {
             protocol: PROTOCOL_VERSION,
             source: "sim".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            callsign: "MTL_CTR".into(),
+            callsign: MY_CALLSIGN.into(),
             transition_altitude_ft: 18000,
+            capabilities: Vec::new(),
         })
     }
 
     /// Everything a newly connected display needs, excluding `hello`.
     pub fn snapshot(&self) -> Vec<ServerMessage> {
-        let mut out = vec![ServerMessage::Controller(Controller {
-            callsign: "MTL_CTR".into(),
-            position_id: "MT".into(),
-            frequency_mhz: 132.35,
-            facility: 6,
-            name: "Simulated".into(),
-        })];
+        let mut out = vec![
+            ServerMessage::Controller(Controller {
+                callsign: MY_CALLSIGN.into(),
+                position_id: "MT".into(),
+                frequency_mhz: 132.35,
+                facility: 6,
+                name: "Simulated".into(),
+            }),
+            ServerMessage::Controller(Controller {
+                callsign: NEIGHBOUR.into(),
+                position_id: "TC".into(),
+                frequency_mhz: 134.15,
+                facility: 6,
+                name: "Simulated neighbour".into(),
+            }),
+        ];
         for a in &self.aircraft {
             out.push(ServerMessage::FlightPlan(a.plan.clone()));
             out.push(ServerMessage::Target(a.target(0.0)));
+        }
+        if !self.asel.is_empty() {
+            out.push(ServerMessage::Asel(Asel {
+                callsign: self.asel.clone(),
+            }));
         }
         out.push(ServerMessage::Synced);
         out
@@ -222,7 +267,111 @@ impl Generator {
             }
             out.push(ServerMessage::Target(a.target(vs)));
         }
+
+        self.until_handoff_s -= dt_s;
+        if self.until_handoff_s <= 0.0 {
+            self.until_handoff_s += HANDOFF_EVERY_S;
+            let candidates: Vec<usize> = (0..self.aircraft.len())
+                .filter(|&i| self.aircraft[i].plan.state == FlightPlanState::NonConcerned)
+                .collect();
+            if !candidates.is_empty() {
+                let i = *self.events.pick(&candidates);
+                let plan = &mut self.aircraft[i].plan;
+                plan.tracking_controller = NEIGHBOUR.into();
+                plan.handoff_target = MY_CALLSIGN.into();
+                plan.state = FlightPlanState::TransferToMe;
+                out.push(ServerMessage::FlightPlan(plan.clone()));
+            }
+        }
         out
+    }
+
+    /// Carries out a command as the bridge would. Returns the outcome and the
+    /// updates to publish.
+    pub fn apply(&mut self, cmd: &ClientMessage) -> (Result<(), String>, Vec<ServerMessage>) {
+        let Some(callsign) = cmd.callsign() else {
+            return (Err("unsupported command".into()), Vec::new());
+        };
+        let Some(a) = self.aircraft.iter_mut().find(|a| a.callsign == callsign) else {
+            return (Err(format!("{callsign} not found")), Vec::new());
+        };
+        let plan = &mut a.plan;
+        let mine = plan.tracking_controller == MY_CALLSIGN;
+        let result = match cmd {
+            ClientMessage::Select(_) => {
+                self.asel = callsign.to_owned();
+                return (
+                    Ok(()),
+                    vec![ServerMessage::Asel(Asel {
+                        callsign: self.asel.clone(),
+                    })],
+                );
+            }
+            ClientMessage::Track(_) => {
+                if !plan.tracking_controller.is_empty() && !mine {
+                    Err(format!("tracked by {}", plan.tracking_controller))
+                } else {
+                    plan.tracking_controller = MY_CALLSIGN.into();
+                    plan.state = FlightPlanState::Assumed;
+                    Ok(())
+                }
+            }
+            ClientMessage::Release(_) => {
+                if !mine {
+                    Err("not tracked by you".into())
+                } else {
+                    plan.tracking_controller.clear();
+                    plan.handoff_target.clear();
+                    plan.state = FlightPlanState::NonConcerned;
+                    Ok(())
+                }
+            }
+            ClientMessage::Handoff(h) => match h.action {
+                HandoffAction::Initiate if !mine => Err("not tracked by you".into()),
+                HandoffAction::Initiate if h.to.is_empty() => Err("no controller given".into()),
+                HandoffAction::Initiate => {
+                    plan.handoff_target = h.to.clone();
+                    plan.state = FlightPlanState::TransferFromMe;
+                    Ok(())
+                }
+                _ if plan.state != FlightPlanState::TransferToMe => {
+                    Err("no handoff offered to you".into())
+                }
+                HandoffAction::Accept => {
+                    plan.tracking_controller = MY_CALLSIGN.into();
+                    plan.handoff_target.clear();
+                    plan.state = FlightPlanState::Assumed;
+                    Ok(())
+                }
+                HandoffAction::Refuse => {
+                    plan.handoff_target.clear();
+                    plan.state = FlightPlanState::Notified;
+                    Ok(())
+                }
+            },
+            ClientMessage::SetClearedAltitude(c) => {
+                if c.altitude_ft < 0 {
+                    Err("invalid altitude".into())
+                } else {
+                    plan.cleared_altitude_ft = c.altitude_ft;
+                    if c.altitude_ft > situ_proto::CLEARED_VISUAL {
+                        a.target_alt = c.altitude_ft as f64;
+                    }
+                    Ok(())
+                }
+            }
+            ClientMessage::SetScratchpad(c) => {
+                plan.scratchpad = c.text.clone();
+                Ok(())
+            }
+            ClientMessage::Hello(_) | ClientMessage::Unknown => unreachable!(),
+        };
+        let updates = if result.is_ok() {
+            vec![ServerMessage::FlightPlan(a.plan.clone())]
+        } else {
+            Vec::new()
+        };
+        (result, updates)
     }
 
     pub fn len(&self) -> usize {
@@ -319,6 +468,62 @@ mod tests {
             assert!(d < 200.0, "{} wandered {d} nm away", t.callsign);
             assert!((0.0..360.0).contains(&t.track_deg));
         }
+    }
+
+    #[test]
+    fn commands_change_the_traffic() {
+        use situ_proto::{AircraftCommand, Handoff, SetClearedAltitude};
+        let mut g = Generator::new(3, 40);
+        let free = g
+            .aircraft
+            .iter()
+            .find(|a| a.plan.state == FlightPlanState::NonConcerned)
+            .unwrap()
+            .callsign
+            .clone();
+        let cmd = |callsign: &str| AircraftCommand {
+            id: 1,
+            callsign: callsign.into(),
+        };
+
+        let (r, out) = g.apply(&ClientMessage::Select(cmd(&free)));
+        assert!(r.is_ok());
+        assert!(matches!(&out[..], [ServerMessage::Asel(a)] if a.callsign == free));
+
+        assert!(g.apply(&ClientMessage::Release(cmd(&free))).0.is_err());
+        let (r, out) = g.apply(&ClientMessage::Track(cmd(&free)));
+        assert!(r.is_ok());
+        let [ServerMessage::FlightPlan(fp)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(fp.state, FlightPlanState::Assumed);
+
+        let (r, _) = g.apply(&ClientMessage::SetClearedAltitude(SetClearedAltitude {
+            id: 2,
+            callsign: free.clone(),
+            altitude_ft: 12000,
+        }));
+        assert!(r.is_ok());
+        let (r, _) = g.apply(&ClientMessage::Handoff(Handoff {
+            id: 3,
+            callsign: free.clone(),
+            action: HandoffAction::Accept,
+            to: String::new(),
+        }));
+        assert!(r.is_err(), "nothing was offered");
+        assert!(g.apply(&ClientMessage::Track(cmd("NOBODY"))).0.is_err());
+    }
+
+    #[test]
+    fn neighbour_hands_traffic_over() {
+        let mut g = Generator::new(5, 40);
+        let offered = (0..20)
+            .flat_map(|_| g.step(5.0))
+            .filter(|m| {
+                matches!(m, ServerMessage::FlightPlan(f) if f.state == FlightPlanState::TransferToMe)
+            })
+            .count();
+        assert_eq!(offered, 1);
     }
 
     #[test]
