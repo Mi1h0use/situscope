@@ -386,11 +386,11 @@ fn draw_sector(
                 draw_symbol(list, cmds, at, symbol.size * s, symbol.color);
             }
             if p.label && (show_names || *group == "Airports") {
-                // Names sit right of the symbol, centred on it.
                 let cell = name.text_cell() * s;
+                let (x, y) = place_text(&p.name, at, cell, &name, symbol.size * s);
                 list.items.push(Item::Text {
-                    x: (at.0 as f32 + 5.0 * s).round(),
-                    y: (at.1 as f32 - cell / 2.0).round(),
+                    x,
+                    y,
                     text: p.name.clone(),
                     size: cell,
                     face: Face::EuroScope,
@@ -405,9 +405,11 @@ fn draw_sector(
         for (p, color) in &sector.labels {
             let (x, y) = view.to_screen(p.x, p.y);
             if bounds.contains(x, y) {
+                let at = (x.round() as i32, y.round() as i32);
+                let (x, y) = place_text(&p.name, at, cell, &text, 0.0);
                 list.items.push(Item::Text {
-                    x: x.round(),
-                    y: y.round(),
+                    x,
+                    y,
                     text: p.name.clone(),
                     size: cell,
                     face: Face::EuroScope,
@@ -416,6 +418,36 @@ fn draw_sector(
             }
         }
     }
+}
+
+/// Top-left corner of a label at point `at`, following the element's
+/// alignment. Text beside a symbol keeps `clearance` pixels from its centre
+/// (inferred from captures: names start just past the symbol).
+fn place_text(
+    text: &str,
+    at: (i32, i32),
+    cell: f32,
+    style: &ElementStyle,
+    clearance: f32,
+) -> (f32, f32) {
+    let width = crate::fonts::fonts().width(Face::EuroScope, cell, text);
+    let (fx, fy) = style.text_anchor();
+    let gap = if clearance > 0.0 {
+        5.0 * clearance
+    } else {
+        0.0
+    };
+    let dx = if fx == 0.0 {
+        gap
+    } else if fx == -1.0 {
+        -gap
+    } else {
+        0.0
+    };
+    (
+        (at.0 as f32 + fx * width + dx).round(),
+        (at.1 as f32 + fy * cell).round(),
+    )
 }
 
 /// Draws a symbology symbol centred at `at`, scaled by `scale`.

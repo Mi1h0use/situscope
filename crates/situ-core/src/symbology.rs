@@ -6,7 +6,9 @@
 //! format is not documented, so these are inferred from the CZUL settings:
 //! size is a scale for symbols and the font size for text, in quarters of a
 //! pixel of cell height; style is a GDI pen style; weight is the pen width
-//! in pixels, 0 meaning 1.
+//! in pixels, 0 meaning 1. Alignment, confirmed in EuroScope's symbology
+//! dialog, is horizontal (left, center, right) x 6 + vertical (top, center,
+//! bottom).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,6 +32,17 @@ impl ElementStyle {
     /// Text cell height in pixels for a text element.
     pub fn text_cell(&self) -> f32 {
         (self.size * 4.0).round()
+    }
+
+    /// Where text sits relative to its point, from the alignment field
+    /// (horizontal x 6 + vertical, each 0, 1 or 2). Returns how far to move
+    /// the text's top-left corner, as fractions of its width and height:
+    /// Left Center gives (0, -0.5), the text right of the point and centred
+    /// on it; Right Bottom gives (-1, -1), above and left of it.
+    pub fn text_anchor(&self) -> (f32, f32) {
+        let horizontal = (self.align / 6).min(2) as f32;
+        let vertical = (self.align % 6).min(2) as f32;
+        (-horizontal / 2.0, -vertical / 2.0)
     }
 }
 
@@ -164,6 +177,10 @@ mod tests {
             Some(&[SymbolCmd::MoveTo(-1, -2), SymbolCmd::LineTo(2, -2)][..])
         );
         assert_eq!(s.symbol(3), Some(&[SymbolCmd::SetPixel(0, -3)][..]));
+        assert_eq!(
+            s.element("Fixes", "name").unwrap().text_anchor(),
+            (0.0, -0.5)
+        );
         assert_eq!(s.color("SYMBOL", "0"), None);
         assert_eq!(s.color("m_ClipArea", "7"), None);
     }
