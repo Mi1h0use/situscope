@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::display_list::{Color, DisplayList, Item};
-
-/// DejaVu Sans Mono, bundled so text looks identical on every platform.
-static FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+use crate::fonts::{fonts, Face};
 
 struct Glyph {
     width: usize,
@@ -21,8 +19,7 @@ struct Glyph {
 }
 
 pub struct Rasterizer {
-    font: fontdue::Font,
-    glyphs: HashMap<(char, u32), Glyph>,
+    glyphs: HashMap<(Face, char, u32), Glyph>,
 }
 
 impl Default for Rasterizer {
@@ -33,10 +30,7 @@ impl Default for Rasterizer {
 
 impl Rasterizer {
     pub fn new() -> Self {
-        let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())
-            .expect("bundled font is valid");
         Self {
-            font,
             glyphs: HashMap::new(),
         }
     }
@@ -128,35 +122,89 @@ impl Rasterizer {
                     y,
                     text,
                     size,
+                    face,
                     color,
                 } => {
-                    self.draw_text(&mut pixmap, *x, *y, text, *size, *color);
+                    self.draw_text(&mut pixmap, *x, *y, text, *size, *face, *color);
+                }
+                Item::Pen {
+                    points,
+                    closed,
+                    color,
+                } => {
+                    let mut pts: Vec<[i32; 2]> = points.clone();
+                    if *closed && pts.len() > 2 {
+                        pts.push(pts[0]);
+                    }
+                    for w in pts.windows(2) {
+                        gdi_line(&mut pixmap, w[0], w[1], *color);
+                    }
+                }
+                Item::Rect {
+                    rect: [l, t, r, b],
+                    color,
+                    filled,
+                } => {
+                    if *filled {
+                        fill_pixels(&mut pixmap, *l, *t, *r, *b, *color);
+                    } else if r > l && b > t {
+                        fill_pixels(&mut pixmap, *l, *t, *r, t + 1, *color);
+                        fill_pixels(&mut pixmap, *l, b - 1, *r, *b, *color);
+                        fill_pixels(&mut pixmap, *l, *t, l + 1, *b, *color);
+                        fill_pixels(&mut pixmap, r - 1, *t, *r, *b, *color);
+                    }
+                }
+                Item::Ellipse {
+                    rect: [l, t, r, b],
+                    color,
+                    filled,
+                } => gdi_ellipse(&mut pixmap, [*l, *t, *r, *b], *color, *filled),
+                Item::PenFill { points, color } => {
+                    let mut pb = PathBuilder::new();
+                    for (i, [x, y]) in points.iter().enumerate() {
+                        let (x, y) = (*x as f32 + 0.5, *y as f32 + 0.5);
+                        if i == 0 {
+                            pb.move_to(x, y);
+                        } else {
+                            pb.line_to(x, y);
+                        }
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        let mut paint = paint(*color);
+                        paint.anti_alias = false;
+                        pixmap.fill_path(
+                            &path,
+                            &paint,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
                 }
             }
         }
         Some(pixmap)
     }
 
-    /// Width in pixels of `text` at `size`.
-    pub fn measure(&mut self, text: &str, size: f32) -> f32 {
-        text.chars().map(|c| self.glyph(c, size).advance).sum()
+    fn glyph(&mut self, face: Face, c: char, size: f32) -> &Glyph {
+        self.glyphs
+            .entry((face, c, size.to_bits()))
+            .or_insert_with(|| {
+                let f = fonts();
+                let (m, coverage) = f.font(face).rasterize(c, f.em(face, size));
+                Glyph {
+                    width: m.width,
+                    height: m.height,
+                    left: m.xmin,
+                    top: -(m.ymin + m.height as i32),
+                    advance: f.advance(face, size, c),
+                    coverage,
+                }
+            })
     }
 
-    fn glyph(&mut self, c: char, size: f32) -> &Glyph {
-        let font = &self.font;
-        self.glyphs.entry((c, size.to_bits())).or_insert_with(|| {
-            let (m, coverage) = font.rasterize(c, size);
-            Glyph {
-                width: m.width,
-                height: m.height,
-                left: m.xmin,
-                top: -(m.ymin + m.height as i32),
-                advance: m.advance_width,
-                coverage,
-            }
-        })
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn draw_text(
         &mut self,
         pixmap: &mut Pixmap,
@@ -164,22 +212,18 @@ impl Rasterizer {
         y: f32,
         text: &str,
         size: f32,
+        face: Face,
         color: Color,
     ) {
         if !(size >= 1.0 && x.is_finite() && y.is_finite()) {
             return;
         }
-        let ascent = self
-            .font
-            .horizontal_line_metrics(size)
-            .map(|m| m.ascent)
-            .unwrap_or(size * 0.8);
-        let baseline = (y + ascent).round() as i32;
+        let baseline = (y + fonts().ascent(face, size)).round() as i32;
         let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-        let mut pen = x;
+        let mut pen = x.round();
 
         for c in text.chars() {
-            let glyph = self.glyph(c, size);
+            let glyph = self.glyph(face, c, size);
             let gx = pen.round() as i32 + glyph.left;
             let gy = baseline + glyph.top;
             pen += glyph.advance;
@@ -193,20 +237,98 @@ impl Rasterizer {
             }
             let coverage = &glyph.coverage;
             let pixels = pixmap.data_mut();
-            for row in 0.max(-gy)..gh.min(ph - gy) {
-                for col in 0.max(-gx)..gw.min(pw - gx) {
-                    let a = coverage[(row * gw + col) as usize] as u32;
-                    if a == 0 {
-                        continue;
-                    }
-                    let i = (((gy + row) * pw + gx + col) * 4) as usize;
-                    // The scope background is opaque, so plain src-over on
-                    // RGB is exact and alpha stays 255.
-                    for k in 0..3 {
-                        let dst = pixels[i + k] as u32;
-                        pixels[i + k] = ((color[k] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+            let passes = if face == Face::EuroScopeBold { 2 } else { 1 };
+            for pass in 0..passes {
+                let gx = gx + pass;
+                for row in 0.max(-gy)..gh.min(ph - gy) {
+                    for col in 0.max(-gx)..gw.min(pw - gx) {
+                        let a = coverage[(row * gw + col) as usize] as u32;
+                        if a == 0 {
+                            continue;
+                        }
+                        let i = (((gy + row) * pw + gx + col) * 4) as usize;
+                        // The scope background is opaque, so plain src-over
+                        // on RGB is exact and alpha stays 255.
+                        for k in 0..3 {
+                            let dst = pixels[i + k] as u32;
+                            pixels[i + k] =
+                                ((color[k] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Sets one pixel, if it is on the pixmap.
+fn put(pixmap: &mut Pixmap, x: i32, y: i32, color: Color) {
+    let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return;
+    }
+    let i = ((y * w + x) * 4) as usize;
+    let px = &mut pixmap.data_mut()[i..i + 4];
+    px.copy_from_slice(&[color[0], color[1], color[2], 255]);
+}
+
+/// Fills the pixels with `l <= x < r` and `t <= y < b`.
+fn fill_pixels(pixmap: &mut Pixmap, l: i32, t: i32, r: i32, b: i32, color: Color) {
+    let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+    for y in t.max(0)..b.min(h) {
+        for x in l.max(0)..r.min(w) {
+            put(pixmap, x, y, color);
+        }
+    }
+}
+
+/// GDI `LineTo` with a one-pixel pen: Bresenham, end point excluded.
+fn gdi_line(pixmap: &mut Pixmap, [x0, y0]: [i32; 2], [x1, y1]: [i32; 2], color: Color) {
+    // Lines far off screen would take forever to walk; such lines are
+    // clipped by the caller's culling in practice, so skip them here.
+    let limit = 1 << 15;
+    if [x0, y0, x1, y1].iter().any(|v| v.abs() > limit) {
+        return;
+    }
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    while (x, y) != (x1, y1) {
+        put(pixmap, x, y, color);
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// GDI `Ellipse` in the box `l <= x < r`, `t <= y < b`.
+fn gdi_ellipse(pixmap: &mut Pixmap, [l, t, r, b]: [i32; 4], color: Color, filled: bool) {
+    let (w, h) = (r - l, b - t);
+    if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+        return;
+    }
+    let (cx, cy) = ((l + r - 1) as f64 / 2.0, (t + b - 1) as f64 / 2.0);
+    let (rx, ry) = ((w - 1) as f64 / 2.0 + 0.5, (h - 1) as f64 / 2.0 + 0.5);
+    let inside = |x: i32, y: i32| {
+        let (u, v) = ((x as f64 - cx) / rx, (y as f64 - cy) / ry);
+        u * u + v * v <= 1.0
+    };
+    for y in t..b {
+        for x in l..r {
+            if !inside(x, y) {
+                continue;
+            }
+            // Outline: a pixel inside with a 4-neighbour outside.
+            let edge =
+                !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+            if filled || edge {
+                put(pixmap, x, y, color);
             }
         }
     }
@@ -247,8 +369,9 @@ mod tests {
                 Item::Text {
                     x: 5.0,
                     y: 30.0,
-                    text: "ACA123 ↑".into(),
+                    text: "ACA123 ^".into(),
                     size: 14.0,
+                    face: Face::EuroScope,
                     color: [255, 255, 255],
                 },
                 // Entirely or partly off-screen items must not panic.
@@ -257,6 +380,7 @@ mod tests {
                     y: -500.0,
                     text: "X".into(),
                     size: 14.0,
+                    face: Face::EuroScope,
                     color: [1, 1, 1],
                 },
                 Item::Text {
@@ -264,6 +388,7 @@ mod tests {
                     y: 55.0,
                     text: "EDGE".into(),
                     size: 14.0,
+                    face: Face::Segoe,
                     color: [1, 1, 1],
                 },
                 Item::Circle {
@@ -291,10 +416,40 @@ mod tests {
     }
 
     #[test]
-    fn monospace_measure() {
+    fn gdi_primitives_exclude_right_and_bottom() {
         let mut r = Rasterizer::new();
-        let one = r.measure("A", 13.0);
-        assert!(one > 5.0);
-        assert!((r.measure("ACA123", 13.0) - 6.0 * one).abs() < 0.01);
+        let list = DisplayList {
+            background: [0, 0, 0],
+            items: vec![
+                Item::Pen {
+                    points: vec![[2, 2], [6, 2]],
+                    closed: false,
+                    color: [255, 0, 0],
+                },
+                Item::Rect {
+                    rect: [10, 10, 14, 13],
+                    color: [0, 255, 0],
+                    filled: false,
+                },
+                Item::Ellipse {
+                    rect: [20, 20, 22, 22],
+                    color: [0, 0, 255],
+                    filled: false,
+                },
+            ],
+        };
+        let p = r.render(&list, 30, 30).unwrap();
+        let red = |x, y| p.pixel(x, y).unwrap().red();
+        assert_eq!(
+            (2..8).map(|x| red(x, 2)).collect::<Vec<_>>(),
+            [255, 255, 255, 255, 0, 0]
+        );
+        let green = |x, y| p.pixel(x, y).unwrap().green();
+        assert_eq!(green(10, 10), 255);
+        assert_eq!(green(13, 12), 255);
+        assert_eq!(green(14, 12), 0, "right edge excluded");
+        assert_eq!(green(12, 11), 0, "outline only");
+        let blue = |x, y| p.pixel(x, y).unwrap().blue();
+        assert_eq!([blue(20, 20), blue(21, 21), blue(22, 22)], [255, 255, 0]);
     }
 }

@@ -4,9 +4,9 @@ A EuroScope plugin with its own native display, aimed at members of VATCAN.
 A bridge plugin inside EuroScope streams traffic to a separate scope
 application that runs on Windows, macOS and Linux.
 
-**Status: early.** You can look, pan and zoom, select an aircraft, and
-assume, release, hand off, and set the cleared level and scratchpad from a
-right-click menu. The look and the menu are placeholders.
+**Status: early.** Targets, data tags and the menu bar of a CSiT display are
+drawn the way VATCANSitu draws them; the map and the rest of EuroScope's
+window are still to come.
 
 ## Try it without EuroScope
 
@@ -16,8 +16,8 @@ Install [Rust](https://rustup.rs), then:
 cargo run --release -p situ-app -- --demo --sector tests/fixtures/demo.sct
 ```
 
-Drag to pan, scroll to zoom, click a target to select it, right-click it for
-its menu. On Linux, first install
+Right-drag to pan, scroll to zoom, click a target to open or close its data
+tag, middle-drag a tag to move it. On Linux, first install
 `libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0`.
 
 ## Use it with EuroScope
@@ -28,8 +28,11 @@ its menu. On Linux, first install
 2. Start the display with your own sector file:
 
 ```bash
-cargo run --release -p situ-app -- --sector path/to/your.sct
+cargo run --release -p situ-app -- --sector path/to/your.sct --asr path/to/display.asr
 ```
+
+Fonts come from your system: install EuroScope (for its font) and, outside
+Windows, Segoe UI, to get the real look.
 
 To run the display on another machine (for example EuroScope in a VM), type
 this in EuroScope:

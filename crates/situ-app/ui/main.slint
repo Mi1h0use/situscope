@@ -1,250 +1,47 @@
-import { Button, ComboBox, LineEdit } from "std-widgets.slint";
-
 export component MainWindow inherits Window {
-    title: "Situscope";
+    // The OS title bar carries the connection status.
+    title: root.status == "" ? "Situscope" : "Situscope - " + root.status;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 480px;
     min-height: 320px;
     background: #000000;
 
-    // The scope picture, rendered by the application at physical resolution.
+    // The radar area, rendered by the application at physical resolution.
     in property <image> scope;
     in property <string> status;
-    in property <bool> connected;
-    in-out property <string> address;
-    in property <[string]> asr-names;
-    in-out property <int> asr-index;
-    in-out property <string> filter-low;
-    in-out property <string> filter-high;
     out property <length> scope-width: area.width;
     out property <length> scope-height: area.height;
 
-    // The aircraft menu. A stand-in until the real display menus exist.
-    in property <string> menu-callsign;
-    in property <length> menu-x;
-    in property <length> menu-y;
-    in property <bool> menu-mine;
-    in property <bool> menu-offered;
-    in property <bool> menu-untracked;
-    in-out property <string> menu-cleared;
-    in-out property <string> menu-scratchpad;
-    in-out property <string> menu-handoff-to;
-
-    callback drag-started(x: length, y: length);
-    callback dragged(x: length, y: length);
+    // kind: 0 press, 1 release. button: 0 left, 1 right, 2 middle, 3 other.
+    callback pointer(kind: int, button: int, x: length, y: length);
+    callback moved(x: length, y: length);
     callback zoomed(x: length, y: length, delta: float);
-    callback connect-requested(address: string);
-    callback demo-requested();
-    callback asr-selected(index: int);
-    callback filter-changed(low: string, high: string);
-    callback pressed(x: length, y: length);
-    callback released(x: length, y: length);
-    callback menu-requested(x: length, y: length);
-    // One of: track, release, accept, refuse, handoff, cleared, scratchpad.
-    callback menu-action(action: string);
 
-    public function show-menu() {
-        menu.show();
-    }
-
-    VerticalLayout {
-        spacing: 0;
-
-        Rectangle {
-            background: #16191c;
-            height: 40px;
-            HorizontalLayout {
-                padding: 4px;
-                spacing: 6px;
-                Text {
-                    text: "Bridge";
-                    color: #c8ccd0;
-                    vertical-alignment: center;
-                }
-                LineEdit {
-                    width: 220px;
-                    text <=> root.address;
-                    placeholder-text: "host:port";
-                    accepted => { root.connect-requested(root.address); }
-                }
-                Button {
-                    text: "Connect";
-                    clicked => { root.connect-requested(root.address); }
-                }
-                Button {
-                    text: "Demo traffic";
-                    clicked => { root.demo-requested(); }
-                }
-                Text {
-                    text: "Display";
-                    color: #c8ccd0;
-                    vertical-alignment: center;
-                }
-                ComboBox {
-                    width: 200px;
-                    model: root.asr-names;
-                    current-index <=> root.asr-index;
-                    selected => { root.asr-selected(self.current-index); }
-                }
-                Text {
-                    text: "Alt filter";
-                    color: #c8ccd0;
-                    vertical-alignment: center;
-                }
-                LineEdit {
-                    width: 56px;
-                    text <=> root.filter-low;
-                    placeholder-text: "low";
-                    input-type: number;
-                    edited => { root.filter-changed(root.filter-low, root.filter-high); }
-                }
-                LineEdit {
-                    width: 56px;
-                    text <=> root.filter-high;
-                    placeholder-text: "high";
-                    input-type: number;
-                    edited => { root.filter-changed(root.filter-low, root.filter-high); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+    area := TouchArea {
+        Image {
+            source: root.scope;
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down || event.kind == PointerEventKind.up) {
+                root.pointer(
+                    event.kind == PointerEventKind.down ? 0 : 1,
+                    event.button == PointerEventButton.left ? 0
+                        : event.button == PointerEventButton.right ? 1
+                        : event.button == PointerEventButton.middle ? 2 : 3,
+                    self.mouse-x,
+                    self.mouse-y);
             }
         }
-
-        area := TouchArea {
-            vertical-stretch: 1;
-            Image {
-                source: root.scope;
-                width: 100%;
-                height: 100%;
-                image-fit: fill;
-            }
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                    root.drag-started(self.mouse-x, self.mouse-y);
-                    root.pressed(self.mouse-x, self.mouse-y);
-                }
-                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                    root.released(self.mouse-x, self.mouse-y);
-                }
-                // On release, like other context menus: opened on press, the
-                // popup would not get the clicks while this area holds the grab.
-                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
-                    root.menu-requested(self.mouse-x, self.mouse-y);
-                }
-            }
-            moved => {
-                if (self.pressed) {
-                    root.dragged(self.mouse-x, self.mouse-y);
-                }
-            }
-            scroll-event(event) => {
-                root.zoomed(self.mouse-x, self.mouse-y, event.delta-y / 1px);
-                return accept;
-            }
-
-            menu := PopupWindow {
-                x: root.menu-x;
-                y: root.menu-y;
-                close-policy: PopupClosePolicy.close-on-click-outside;
-                Rectangle {
-                    background: #202428;
-                    border-width: 1px;
-                    border-color: #50565c;
-                    VerticalLayout {
-                        padding: 6px;
-                        spacing: 4px;
-                        Text {
-                            text: root.menu-callsign;
-                            color: #f0f0f0;
-                            font-weight: 700;
-                        }
-                        if root.menu-untracked: Button {
-                            text: "Assume";
-                            clicked => { root.menu-action("track"); menu.close(); }
-                        }
-                        if root.menu-mine: Button {
-                            text: "Release";
-                            clicked => { root.menu-action("release"); menu.close(); }
-                        }
-                        if root.menu-offered: Button {
-                            text: "Accept handoff";
-                            clicked => { root.menu-action("accept"); menu.close(); }
-                        }
-                        if root.menu-offered: Button {
-                            text: "Refuse handoff";
-                            clicked => { root.menu-action("refuse"); menu.close(); }
-                        }
-                        if root.menu-mine: HorizontalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: "Hand off to";
-                                color: #c8ccd0;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                width: 100px;
-                                text <=> root.menu-handoff-to;
-                                placeholder-text: "callsign";
-                                accepted => { root.menu-action("handoff"); menu.close(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: "Cleared alt";
-                                color: #c8ccd0;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                width: 64px;
-                                text <=> root.menu-cleared;
-                                placeholder-text: "level";
-                                accepted => { root.menu-action("cleared"); menu.close(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: "Scratchpad";
-                                color: #c8ccd0;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                width: 100px;
-                                text <=> root.menu-scratchpad;
-                                accepted => { root.menu-action("scratchpad"); menu.close(); }
-                            }
-                        }
-                    }
-                }
-            }
+        moved => {
+            root.moved(self.mouse-x, self.mouse-y);
         }
-
-        Rectangle {
-            background: #16191c;
-            height: 24px;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: root.connected ? #33cc55 : #cc4433;
-                    }
-                }
-                Text {
-                    text: root.status;
-                    color: #c8ccd0;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-            }
+        scroll-event(event) => {
+            root.zoomed(self.mouse-x, self.mouse-y, event.delta-y / 1px);
+            return accept;
         }
     }
 }

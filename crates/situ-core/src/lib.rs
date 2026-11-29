@@ -6,7 +6,6 @@ pub mod geo;
 pub mod sector;
 pub mod store;
 pub mod symbology;
-pub mod tag;
 pub mod text;
 
 pub use geo::{LatLon, Projection, View};

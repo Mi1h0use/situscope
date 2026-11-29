@@ -6,12 +6,10 @@ use situ_core::asr::{Asr, Element};
 use situ_core::ese::FreeText;
 use situ_core::geo::{LatLon, Projection, View};
 use situ_core::sector::{LineKind, SectorData};
-use situ_core::store::{Track, TrafficStore};
+use situ_core::store::TrafficStore;
 use situ_core::symbology::Symbology;
-use situ_core::tag::tag_lines;
-use situ_proto::FlightPlanState;
 
-use crate::display_list::{Color, DisplayList, Item};
+use crate::display_list::{Color, DisplayList, Face, Item};
 
 /// Colours and sizes. Sizes are in logical pixels and get multiplied by
 /// `scale` so the picture looks the same on high-density screens.
@@ -94,36 +92,6 @@ impl Style {
         set(&mut self.airport, "Airports", "symbol");
         set(&mut self.airport_name, "Airports", "name");
         set(&mut self.label, "Other", "freetext");
-    }
-}
-
-/// Altitudes outside this band are not shown. 0 means no limit on that side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AltitudeFilter {
-    pub below_ft: i32,
-    pub above_ft: i32,
-}
-
-impl AltitudeFilter {
-    fn hides(&self, track: &Track) -> bool {
-        let Some(target) = &track.target else {
-            return false;
-        };
-        // No reported altitude, or a flight this position is working: the
-        // filter never takes those off the scope.
-        let mine = matches!(
-            track.flight_plan.as_ref().map(|f| f.state),
-            Some(
-                FlightPlanState::Assumed
-                    | FlightPlanState::TransferToMe
-                    | FlightPlanState::TransferFromMe
-            )
-        );
-        if !target.mode_c || mine {
-            return false;
-        }
-        target.altitude_ft < self.below_ft
-            || (self.above_ft > 0 && target.altitude_ft > self.above_ft)
     }
 }
 
@@ -288,7 +256,8 @@ impl PreparedSector {
     }
 }
 
-/// Builds everything visible in `view`.
+/// Builds the map and the traffic with VATCANSitu defaults, for tests and
+/// previews.
 pub fn build(
     sector: Option<&PreparedSector>,
     store: &TrafficStore,
@@ -296,230 +265,31 @@ pub fn build(
     view: &View,
     style: &Style,
 ) -> DisplayList {
-    build_filtered(
-        sector,
+    let mut list = build_map(sector, view, style);
+    crate::situ::draw(
+        &mut list,
         store,
         projection,
         view,
-        style,
-        AltitudeFilter::default(),
-    )
+        style.scale,
+        &crate::situ::SituState::default(),
+        0,
+    );
+    list
 }
 
-/// Like [`build`], leaving out targets the altitude filter hides.
-pub fn build_filtered(
-    sector: Option<&PreparedSector>,
-    store: &TrafficStore,
-    projection: &Projection,
-    view: &View,
-    style: &Style,
-    filter: AltitudeFilter,
-) -> DisplayList {
+/// The map: sector file, or range rings without one.
+pub fn build_map(sector: Option<&PreparedSector>, view: &View, style: &Style) -> DisplayList {
     let mut list = DisplayList {
         background: style.background,
         items: Vec::new(),
     };
-    let s = style.scale;
-    let bounds = Bounds::new(view, 64.0 * s);
-
+    let bounds = Bounds::new(view, 64.0 * style.scale);
     match sector {
         Some(sector) => draw_sector(&mut list, sector, view, style, &bounds),
         None => draw_range_rings(&mut list, view, style),
     }
-
-    // Symbols first, then tags, so a tag is never hidden under a neighbour's
-    // symbol or history trail.
-    let visible = visible_tracks(store, projection, view, filter, &bounds);
-
-    for &(track, sx, sy) in &visible {
-        let color = track_color(track, style);
-        let target = track.target.as_ref().expect("visible tracks have a target");
-
-        let dots = track.history.len();
-        for (i, past) in track.history.iter().enumerate() {
-            let (x, y) = projection.project(*past);
-            let (hx, hy) = view.to_screen(x, y);
-            // Older dots are smaller.
-            let radius = (1.0 + 1.0 * (i + 1) as f32 / dots as f32) * s;
-            list.items.push(Item::Circle {
-                cx: hx,
-                cy: hy,
-                radius,
-                color: style.history,
-                stroke: None,
-            });
-        }
-
-        if target.ground_speed_kt > 0 && style.vector_minutes > 0.0 {
-            let ahead = LatLon::new(target.lat, target.lon).offset(
-                target.track_deg as f64,
-                target.ground_speed_kt as f64 * style.vector_minutes / 60.0,
-            );
-            let (x, y) = projection.project(ahead);
-            let (vx, vy) = view.to_screen(x, y);
-            list.items.push(Item::Lines {
-                segments: vec![[sx, sy, vx, vy]],
-                color,
-                width: s,
-            });
-        }
-
-        let r = 4.0 * s;
-        list.items.push(Item::Polygon {
-            points: vec![[sx, sy - r], [sx + r, sy], [sx, sy + r], [sx - r, sy]],
-            color,
-            width: 1.5 * s,
-        });
-
-        if store.asel() == Some(track.callsign.as_str()) {
-            let r = ASEL_BOX * s;
-            list.items.push(Item::Polygon {
-                points: vec![
-                    [sx - r, sy - r],
-                    [sx + r, sy - r],
-                    [sx + r, sy + r],
-                    [sx - r, sy + r],
-                ],
-                color,
-                width: s,
-            });
-        }
-    }
-
-    for &(track, sx, sy) in &visible {
-        let lines = tag_lines(track, store.transition_altitude_ft());
-        if lines.is_empty() {
-            continue;
-        }
-        let color = track_color(track, style);
-        let tag = TagBox::new(sx, sy, &lines, style);
-        list.items.push(Item::Lines {
-            segments: vec![[sx + 5.0 * s, sy - 4.0 * s, tag.x - 3.0 * s, tag.bottom]],
-            color,
-            width: s,
-        });
-        for (i, text) in lines.into_iter().enumerate() {
-            list.items.push(Item::Text {
-                x: tag.x,
-                y: tag.top + tag.line_height * i as f32,
-                text,
-                size: style.font_size * s,
-                color,
-            });
-        }
-    }
-
     list
-}
-
-/// Half the side of the square drawn around the selected aircraft.
-const ASEL_BOX: f32 = 8.0;
-
-/// What a click at a screen position landed on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Hit {
-    Symbol(String),
-    Tag(String),
-}
-
-impl Hit {
-    pub fn callsign(&self) -> &str {
-        match self {
-            Hit::Symbol(c) | Hit::Tag(c) => c,
-        }
-    }
-}
-
-/// Finds the aircraft drawn at screen position (`x`, `y`), with the same
-/// arguments as [`build_filtered`]. Tags are drawn over symbols, so they win.
-pub fn hit_test(
-    store: &TrafficStore,
-    projection: &Projection,
-    view: &View,
-    style: &Style,
-    filter: AltitudeFilter,
-    x: f32,
-    y: f32,
-) -> Option<Hit> {
-    let s = style.scale;
-    let bounds = Bounds::new(view, 0.0);
-    let visible = visible_tracks(store, projection, view, filter, &bounds);
-    // Later tracks are drawn on top, so look at them first.
-    for &(track, sx, sy) in visible.iter().rev() {
-        let lines = tag_lines(track, store.transition_altitude_ft());
-        if lines.is_empty() {
-            continue;
-        }
-        let tag = TagBox::new(sx, sy, &lines, style);
-        if x >= tag.x - 2.0 * s && x <= tag.right && y >= tag.top && y <= tag.bottom {
-            return Some(Hit::Tag(track.callsign.clone()));
-        }
-    }
-    let reach = ASEL_BOX * s;
-    visible
-        .iter()
-        .rev()
-        .filter(|(_, sx, sy)| (x - sx).abs() <= reach && (y - sy).abs() <= reach)
-        .min_by(|a, b| {
-            let d = |t: &(&Track, f32, f32)| (x - t.1).hypot(y - t.2);
-            d(a).total_cmp(&d(b))
-        })
-        .map(|(track, _, _)| Hit::Symbol(track.callsign.clone()))
-}
-
-fn visible_tracks<'a>(
-    store: &'a TrafficStore,
-    projection: &Projection,
-    view: &View,
-    filter: AltitudeFilter,
-    bounds: &Bounds,
-) -> Vec<(&'a Track, f32, f32)> {
-    store
-        .tracks()
-        .filter(|track| !filter.hides(track))
-        .filter_map(|track| {
-            let (x, y) = projection.project(track.position()?);
-            let (sx, sy) = view.to_screen(x, y);
-            bounds.contains(sx, sy).then_some((track, sx, sy))
-        })
-        .collect()
-}
-
-/// Where a tag sits relative to its symbol, in screen pixels.
-struct TagBox {
-    x: f32,
-    top: f32,
-    bottom: f32,
-    right: f32,
-    line_height: f32,
-}
-
-impl TagBox {
-    fn new(sx: f32, sy: f32, lines: &[String], style: &Style) -> Self {
-        let s = style.scale;
-        let line_height = (style.font_size * 1.2 * s).round();
-        let x = sx + 16.0 * s;
-        let bottom = sy - 12.0 * s;
-        // The tag font is monospaced, about 0.6 em per character.
-        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-        Self {
-            x,
-            top: bottom - line_height * lines.len() as f32,
-            bottom,
-            right: x + widest as f32 * style.font_size * 0.6 * s,
-            line_height,
-        }
-    }
-}
-
-fn track_color(track: &Track, style: &Style) -> Color {
-    match track.flight_plan.as_ref().map(|f| f.state) {
-        Some(FlightPlanState::Assumed) => style.target_assumed,
-        Some(FlightPlanState::TransferToMe | FlightPlanState::TransferFromMe) => {
-            style.target_pending
-        }
-        _ => style.target,
-    }
 }
 
 fn draw_sector(
@@ -577,6 +347,7 @@ fn draw_sector(
             y: y - label_size / 2.0,
             text: text.to_owned(),
             size: label_size,
+            face: Face::EuroScope,
             color,
         });
     };
@@ -646,6 +417,7 @@ fn draw_sector(
                     y,
                     text: p.name.clone(),
                     size: label_size,
+                    face: Face::EuroScope,
                     color: color.unwrap_or(style.label),
                 });
             }
@@ -735,87 +507,8 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use situ_proto::{FlightPlan, ServerMessage, Target};
 
     const CENTER: LatLon = LatLon::new(45.0, -73.0);
-
-    fn store_with(targets: &[(&str, f64, f64)]) -> TrafficStore {
-        let mut store = TrafficStore::new();
-        for (cs, lat, lon) in targets {
-            store.apply(
-                ServerMessage::Target(Target {
-                    callsign: cs.to_string(),
-                    lat: *lat,
-                    lon: *lon,
-                    altitude_ft: 12000,
-                    ground_speed_kt: 300,
-                    track_deg: 90.0,
-                    ..Default::default()
-                }),
-                0.0,
-            );
-        }
-        store
-    }
-
-    #[test]
-    fn draws_visible_targets_only() {
-        let store = store_with(&[("NEAR", 45.1, -73.0), ("FAR", 52.0, -60.0)]);
-        let view = View::new(800.0, 600.0, 5.0);
-        let list = build(
-            None,
-            &store,
-            &Projection::new(CENTER),
-            &view,
-            &Style::default(),
-        );
-        let texts: Vec<_> = list.texts().collect();
-        assert_eq!(texts, ["NEAR", "120", "300"]);
-    }
-
-    #[test]
-    fn velocity_vector_points_along_track() {
-        let store = store_with(&[("EAST", 45.0, -73.0)]);
-        let view = View::new(800.0, 600.0, 10.0);
-        let list = build(
-            None,
-            &store,
-            &Projection::new(CENTER),
-            &view,
-            &Style::default(),
-        );
-        let vector = list
-            .items
-            .iter()
-            .find_map(|i| match i {
-                Item::Lines { segments, .. } if segments[0][0] == 400.0 => Some(segments[0]),
-                _ => None,
-            })
-            .expect("vector from the target at screen centre");
-        // 300 kt for one minute is 5 nm, 50 px to the right at 10 px/nm.
-        assert!((vector[2] - 450.0).abs() < 0.5, "{vector:?}");
-        assert!((vector[3] - 300.0).abs() < 0.5, "{vector:?}");
-    }
-
-    #[test]
-    fn assumed_tracks_use_their_own_colour() {
-        let mut store = store_with(&[("MINE", 45.0, -73.0)]);
-        store.apply(
-            ServerMessage::FlightPlan(FlightPlan {
-                callsign: "MINE".into(),
-                state: FlightPlanState::Assumed,
-                ..Default::default()
-            }),
-            0.0,
-        );
-        let style = Style::default();
-        let view = View::new(800.0, 600.0, 10.0);
-        let list = build(None, &store, &Projection::new(CENTER), &view, &style);
-        assert!(list.items.iter().any(|i| matches!(
-            i,
-            Item::Text { text, color, .. } if text == "MINE" && *color == style.target_assumed
-        )));
-    }
 
     #[test]
     fn sector_lines_are_clipped_to_the_screen() {
@@ -904,84 +597,5 @@ mod tests {
             .count();
         assert_eq!((fills, segments, symbols), (1, 1, 1));
         assert_eq!(list.texts().collect::<Vec<_>>(), ["AAAAA", "11B"]);
-    }
-
-    #[test]
-    fn altitude_filter_spares_assumed_flights() {
-        let mut store = store_with(&[("LOW", 45.0, -73.0), ("MINE", 45.1, -73.0)]);
-        store.apply(
-            ServerMessage::FlightPlan(FlightPlan {
-                callsign: "MINE".into(),
-                state: FlightPlanState::Assumed,
-                ..Default::default()
-            }),
-            0.0,
-        );
-        let view = View::new(800.0, 600.0, 10.0);
-        let filter = AltitudeFilter {
-            below_ft: 15000,
-            above_ft: 0,
-        };
-        let list = build_filtered(
-            None,
-            &store,
-            &Projection::new(CENTER),
-            &view,
-            &Style::default(),
-            filter,
-        );
-        let texts: Vec<_> = list.texts().collect();
-        assert!(
-            texts.contains(&"MINE") && !texts.contains(&"LOW"),
-            "{texts:?}"
-        );
-    }
-
-    #[test]
-    fn clicks_find_symbols_and_tags() {
-        let store = store_with(&[("ONE", 45.0, -73.0), ("TWO", 45.0, -72.5)]);
-        let projection = Projection::new(CENTER);
-        let view = View::new(800.0, 600.0, 4.0);
-        let style = Style::default();
-        let filter = AltitudeFilter::default();
-        let hit = |x, y| hit_test(&store, &projection, &view, &style, filter, x, y);
-
-        // ONE is in the middle of the scope; its tag is up and to the right.
-        assert_eq!(hit(402.0, 301.0), Some(Hit::Symbol("ONE".into())));
-        assert_eq!(hit(420.0, 280.0), Some(Hit::Tag("ONE".into())));
-        assert_eq!(hit(380.0, 330.0), None);
-        assert_eq!(hit(10.0, 10.0), None);
-        // Hidden by the filter means not clickable either.
-        let high = AltitudeFilter {
-            below_ft: 20000,
-            above_ft: 0,
-        };
-        assert_eq!(
-            hit_test(&store, &projection, &view, &style, high, 402.0, 301.0),
-            None
-        );
-    }
-
-    #[test]
-    fn asel_gets_a_box() {
-        let mut store = store_with(&[("ONE", 45.0, -73.0)]);
-        let projection = Projection::new(CENTER);
-        let view = View::new(800.0, 600.0, 4.0);
-        let style = Style::default();
-        let polygons = |store: &TrafficStore| {
-            build(None, store, &projection, &view, &style)
-                .items
-                .iter()
-                .filter(|i| matches!(i, Item::Polygon { .. }))
-                .count()
-        };
-        assert_eq!(polygons(&store), 1);
-        store.apply(
-            ServerMessage::Asel(situ_proto::Asel {
-                callsign: "ONE".into(),
-            }),
-            0.0,
-        );
-        assert_eq!(polygons(&store), 2);
     }
 }

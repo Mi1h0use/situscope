@@ -4,10 +4,12 @@
 //! scope logic can be tested without pixels and the backend can be swapped.
 
 pub mod display_list;
+pub mod fonts;
 pub mod raster;
 pub mod scope;
+pub mod situ;
 
 pub use display_list::{Color, DisplayList, Item};
 pub use raster::Rasterizer;
-pub use scope::{AltitudeFilter, Hit, PreparedSector, Style};
+pub use scope::{PreparedSector, Style};
 pub use tiny_skia;

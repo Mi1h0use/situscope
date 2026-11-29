@@ -1,4 +1,12 @@
 //! Backend-independent drawing commands, in screen pixels, painted in order.
+//!
+//! Two families of items. The map uses smooth, anti-aliased shapes. The
+//! VATCANSitu layer (targets, tags, menus) is drawn by GDI in EuroScope, so
+//! its items reproduce GDI: integer pixel coordinates, one-pixel pens without
+//! anti-aliasing, and rectangles and ellipses given by their bounding box with
+//! the right and bottom edges excluded.
+
+pub use crate::fonts::Face;
 
 pub type Color = [u8; 3];
 
@@ -26,14 +34,38 @@ pub enum Item {
         color: Color,
         width: f32,
     },
-    /// Text with `(x, y)` at the top-left corner of the first line box.
+    /// Text with `(x, y)` at the top-left corner of the cell. `size` is the
+    /// cell height in pixels, as GDI's `lfHeight` gives it.
     Text {
         x: f32,
         y: f32,
         text: String,
         size: f32,
+        face: Face,
         color: Color,
     },
+    /// GDI `MoveTo`/`LineTo` through pixel `points` with a one-pixel pen.
+    /// `closed` joins the last point back to the first.
+    Pen {
+        points: Vec<[i32; 2]>,
+        closed: bool,
+        color: Color,
+    },
+    /// GDI `Rectangle(left, top, right, bottom)`: an outline, or a solid fill
+    /// of the same pixels when `filled`.
+    Rect {
+        rect: [i32; 4],
+        color: Color,
+        filled: bool,
+    },
+    /// GDI `Ellipse(left, top, right, bottom)`.
+    Ellipse {
+        rect: [i32; 4],
+        color: Color,
+        filled: bool,
+    },
+    /// A filled polygon through pixel `points`, without anti-aliasing.
+    PenFill { points: Vec<[i32; 2]>, color: Color },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -6,7 +6,6 @@
 mod source;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -18,13 +17,12 @@ use situ_core::sector::SectorData;
 use situ_core::store::TrafficStore;
 use situ_core::symbology::Symbology;
 use situ_proto::{
-    AircraftCommand, ClientMessage, CommandResult, FlightPlanState, Handoff, HandoffAction,
-    ServerMessage, SetClearedAltitude, SetScratchpad, DEFAULT_PORT,
+    AircraftCommand, ClientMessage, FlightPlanState, Handoff, HandoffAction, ServerMessage,
+    DEFAULT_PORT,
 };
-use situ_render::{AltitudeFilter, Hit, PreparedSector, Rasterizer, Style};
-use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
-};
+use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
+use situ_render::{PreparedSector, Rasterizer, Style};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use source::{Source, SourceEvent, SourceSpec};
 
@@ -62,8 +60,6 @@ const CLICK_SLOP_PX: f64 = 4.0;
 
 struct Options {
     source: SourceSpec,
-    address: String,
-    token: String,
     sector: Option<PathBuf>,
     asr: Option<PathBuf>,
     asr_dir: Option<PathBuf>,
@@ -139,15 +135,10 @@ fn parse_args() -> Result<Option<Options>, String> {
         (Some(_), Some(_)) => return Err("--demo and --replay cannot be combined".into()),
         (Some(count), None) => SourceSpec::Demo { count },
         (None, Some(path)) => SourceSpec::Replay { path },
-        (None, None) => SourceSpec::Bridge {
-            address: address.clone(),
-            token: token.clone(),
-        },
+        (None, None) => SourceSpec::Bridge { address, token },
     };
     Ok(Some(Options {
         source,
-        address,
-        token,
         sector,
         asr,
         asr_dir,
@@ -158,6 +149,17 @@ fn parse_args() -> Result<Option<Options>, String> {
     }))
 }
 
+/// A mouse button held down on the radar area.
+struct Press {
+    button: i32,
+    /// Where it went down and where it is now, in physical pixels.
+    start: (f64, f64),
+    last: (f64, f64),
+    moved: bool,
+    /// For a middle-button tag drag: the aircraft and its tag offset then.
+    tag: Option<(String, (i32, i32))>,
+}
+
 struct App {
     store: TrafficStore,
     projection: Projection,
@@ -165,37 +167,34 @@ struct App {
     view: View,
     sector: Option<SectorData>,
     free_text: Vec<FreeText>,
-    /// Display definitions to choose from, in menu order.
-    asr_files: Vec<PathBuf>,
     asr: Option<Asr>,
-    filter: AltitudeFilter,
+    /// CSiT display with the VATCANSitu menu bar ("IFR"), or without ("VFR").
+    menu_bar: bool,
+    situ: SituState,
+    /// Where the last frame drew things, for clicks.
+    layout: Layout,
     /// Area to zoom to once the size of the scope is known.
     pending_area: Option<(LatLon, LatLon)>,
     prepared: Option<PreparedSector>,
     style: Style,
     rasterizer: Rasterizer,
     source: Source,
-    token: String,
     source_status: String,
     notice: String,
     connected: bool,
     /// The centre follows the traffic until the user or a sector file fixes it.
     auto_center: bool,
-    last_drag: Option<(f64, f64)>,
-    /// Where the left button went down, in physical pixels.
-    press: Option<(f64, f64)>,
-    /// The aircraft the menu is open for.
-    menu_callsign: String,
+    press: Option<Press>,
     next_command_id: u64,
-    /// What each unanswered command was, for error messages.
-    pending: HashMap<u64, String>,
-    /// Outcome of the last failed command, until the next one succeeds.
-    command_notice: String,
     dirty: bool,
     started: Instant,
 }
 
 impl App {
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
     fn set_projection(&mut self, center: LatLon) {
         self.projection = Projection::new(center);
         self.prepared = self.sector.as_ref().map(|s| {
@@ -212,24 +211,17 @@ impl App {
         self.dirty = true;
     }
 
-    /// Switches to one of `asr_files`, or back to showing the whole sector
-    /// file. Returns false if the file cannot be read.
-    fn select_asr(&mut self, index: Option<usize>) -> bool {
-        let asr = match index.and_then(|i| self.asr_files.get(i)) {
-            Some(path) => match Asr::load(path) {
-                Ok(asr) => Some(asr),
-                Err(e) => {
-                    self.notice = format!("{}: {e}", path.display());
-                    self.dirty = true;
-                    return false;
-                }
-            },
-            None => None,
+    /// Opens a display definition, or the whole sector file without one.
+    fn open_asr(&mut self, asr: Option<Asr>) {
+        let plugin = |key: &str| {
+            asr.as_ref()
+                .and_then(|a| a.plugin.get(&("VATCANSitu".to_owned(), key.to_owned())))
+                .cloned()
         };
-        self.filter = AltitudeFilter {
-            below_ft: asr.as_ref().map_or(0, |a| a.below_ft),
-            above_ft: asr.as_ref().map_or(0, |a| a.above_ft),
-        };
+        let level = |key: &str| plugin(key).and_then(|v| v.trim().parse::<i32>().ok());
+        self.situ.filter_low = level("altFilterLow").unwrap_or(0);
+        self.situ.filter_high = level("altFilterHigh").unwrap_or(0);
+        self.menu_bar = plugin("DisplayTypeName").is_none_or(|t| t != "VFR");
         self.view
             .set_rotation_deg(asr.as_ref().map_or(0.0, |a| a.rotation_deg));
         let area = asr.as_ref().and_then(|a| a.window_area);
@@ -246,7 +238,6 @@ impl App {
             }
             None => self.set_projection(self.projection.center()),
         }
-        true
     }
 
     fn fit_pending_area(&mut self) {
@@ -261,20 +252,8 @@ impl App {
         }
     }
 
-    fn switch_source(&mut self, spec: SourceSpec) {
-        // Dropping the old source stops its thread; anything it still had
-        // queued is discarded along with its channel.
-        self.source = source::spawn(spec);
-        self.pending.clear();
-        self.command_notice.clear();
-        self.store.clear();
-        self.connected = false;
-        self.source_status.clear();
-        self.dirty = true;
-    }
-
     fn drain_source(&mut self) {
-        let now = self.started.elapsed().as_secs_f64();
+        let now = self.now();
         while let Ok(event) = self.source.events.try_recv() {
             match event {
                 SourceEvent::Status { text, connected } => {
@@ -287,9 +266,16 @@ impl App {
                     self.dirty = true;
                 }
                 SourceEvent::Message(msg) => {
-                    if let ServerMessage::Result(result) = &*msg {
-                        self.on_result(result);
-                        continue;
+                    match &*msg {
+                        ServerMessage::Result(result) => {
+                            if !result.ok {
+                                self.notice = result.message.clone();
+                                self.dirty = true;
+                            }
+                            continue;
+                        }
+                        ServerMessage::FlightPlan(fp) => self.note_handoff_accepted(fp, now),
+                        _ => {}
                     }
                     let synced = matches!(*msg, ServerMessage::Synced);
                     self.dirty |= self.store.apply(*msg, now);
@@ -300,160 +286,30 @@ impl App {
             }
         }
         self.dirty |= self.store.expire(now);
+        let before = self.situ.handoff_accepted.len();
+        self.situ
+            .handoff_accepted
+            .retain(|_, t| now - *t < situ::HANDOFF_ACCEPTED_BLINK_S);
+        self.dirty |= before != self.situ.handoff_accepted.len();
     }
 
-    /// Sends a command made by `make` from a fresh id. `what` describes it
-    /// in error messages.
-    fn command(&mut self, what: String, make: impl FnOnce(u64) -> ClientMessage) {
-        if !self.store.accepts_commands() {
-            self.command_notice = format!("{what}: this source does not take commands");
-            self.dirty = true;
-            return;
+    /// The plug-in blinks a tag for a while after the next controller took
+    /// it, then drops it to bravo.
+    fn note_handoff_accepted(&mut self, fp: &situ_proto::FlightPlan, now: f64) {
+        let was_mine_leaving = self
+            .store
+            .track(&fp.callsign)
+            .and_then(|t| t.flight_plan.as_ref())
+            .is_some_and(|old| old.state == FlightPlanState::TransferFromMe);
+        if was_mine_leaving
+            && !matches!(
+                fp.state,
+                FlightPlanState::TransferFromMe | FlightPlanState::Assumed
+            )
+        {
+            self.situ.handoff_accepted.insert(fp.callsign.clone(), now);
+            self.situ.opened.remove(&fp.callsign);
         }
-        self.next_command_id += 1;
-        let id = self.next_command_id;
-        self.pending.insert(id, what);
-        self.source.send(make(id));
-    }
-
-    fn on_result(&mut self, result: &CommandResult) {
-        let what = self.pending.remove(&result.id).unwrap_or_default();
-        if result.ok {
-            self.command_notice.clear();
-        } else {
-            let why = if result.message.is_empty() {
-                "refused"
-            } else {
-                &result.message
-            };
-            self.command_notice = format!("{what}: {why}");
-        }
-        self.dirty = true;
-    }
-
-    fn hit(&self, x: f64, y: f64) -> Option<Hit> {
-        situ_render::scope::hit_test(
-            &self.store,
-            &self.projection,
-            &self.view,
-            &self.style,
-            self.filter,
-            x as f32,
-            y as f32,
-        )
-    }
-
-    fn select(&mut self, callsign: &str) {
-        let callsign = callsign.to_owned();
-        self.command(format!("Select {callsign}"), |id| {
-            ClientMessage::Select(AircraftCommand { id, callsign })
-        });
-    }
-
-    /// Carries out a choice from the aircraft menu.
-    fn menu_action(&mut self, action: &str, ui: &MainWindow) {
-        let callsign = self.menu_callsign.clone();
-        if callsign.is_empty() {
-            return;
-        }
-        let aircraft = |id| AircraftCommand {
-            id,
-            callsign: callsign.clone(),
-        };
-        let handoff = |id, action, to: String| {
-            ClientMessage::Handoff(Handoff {
-                id,
-                callsign: callsign.clone(),
-                action,
-                to,
-            })
-        };
-        match action {
-            "track" => self.command(format!("Assume {callsign}"), |id| {
-                ClientMessage::Track(aircraft(id))
-            }),
-            "release" => self.command(format!("Release {callsign}"), |id| {
-                ClientMessage::Release(aircraft(id))
-            }),
-            "accept" => self.command(format!("Accept {callsign}"), |id| {
-                handoff(id, HandoffAction::Accept, String::new())
-            }),
-            "refuse" => self.command(format!("Refuse {callsign}"), |id| {
-                handoff(id, HandoffAction::Refuse, String::new())
-            }),
-            "handoff" => {
-                let to = ui.get_menu_handoff_to().trim().to_uppercase();
-                self.command(format!("Hand off {callsign} to {to}"), |id| {
-                    handoff(id, HandoffAction::Initiate, to)
-                });
-            }
-            "cleared" => {
-                // Typed in hundreds of feet; empty clears it.
-                let text = ui.get_menu_cleared();
-                let text = text.trim();
-                let altitude_ft = if text.is_empty() {
-                    Some(0)
-                } else {
-                    text.parse::<i32>()
-                        .ok()
-                        .filter(|v| (1..=999).contains(v))
-                        .map(|v| v * 100)
-                };
-                let Some(altitude_ft) = altitude_ft else {
-                    self.command_notice = format!("{text} is not a level");
-                    self.dirty = true;
-                    return;
-                };
-                self.command(format!("Cleared altitude of {callsign}"), |id| {
-                    ClientMessage::SetClearedAltitude(SetClearedAltitude {
-                        id,
-                        callsign: callsign.clone(),
-                        altitude_ft,
-                    })
-                });
-            }
-            "scratchpad" => {
-                let text = ui.get_menu_scratchpad().trim().to_owned();
-                self.command(format!("Scratchpad of {callsign}"), |id| {
-                    ClientMessage::SetScratchpad(SetScratchpad {
-                        id,
-                        callsign: callsign.clone(),
-                        text,
-                    })
-                });
-            }
-            _ => {}
-        }
-    }
-
-    /// Fills in the aircraft menu for `callsign`. Returns false if the
-    /// aircraft is unknown.
-    fn prepare_menu(&mut self, callsign: &str, ui: &MainWindow) -> bool {
-        let Some(track) = self.store.track(callsign) else {
-            return false;
-        };
-        let fp = track.flight_plan.as_ref();
-        let me = self.store.source().map(|s| s.callsign.as_str());
-        let mine = fp.is_some_and(|f| {
-            f.state == FlightPlanState::Assumed
-                || f.state == FlightPlanState::TransferFromMe
-                || (!f.tracking_controller.is_empty() && Some(f.tracking_controller.as_str()) == me)
-        });
-        let untracked = fp.is_none_or(|f| f.tracking_controller.is_empty());
-        let offered = fp.is_some_and(|f| f.state == FlightPlanState::TransferToMe);
-        ui.set_menu_callsign(callsign.into());
-        ui.set_menu_mine(mine);
-        ui.set_menu_untracked(untracked && !mine);
-        ui.set_menu_offered(offered);
-        let cleared = fp
-            .map(|f| f.cleared_altitude_ft)
-            .filter(|&c| c > situ_proto::CLEARED_VISUAL)
-            .map_or(String::new(), |c| format!("{:03}", c / 100));
-        ui.set_menu_cleared(cleared.into());
-        ui.set_menu_scratchpad(fp.map_or("", |f| f.scratchpad.as_str()).into());
-        ui.set_menu_handoff_to(SharedString::new());
-        self.menu_callsign = callsign.to_owned();
-        true
     }
 
     fn center_on_traffic(&mut self) {
@@ -472,33 +328,188 @@ impl App {
         self.set_projection(center);
     }
 
+    /// My position ID, from the controller list.
+    fn my_id(&self) -> String {
+        let me = self.store.source().map_or("", |s| s.callsign.as_str());
+        self.store
+            .controllers()
+            .find(|c| !me.is_empty() && c.callsign == me)
+            .map(|c| c.position_id.clone())
+            .unwrap_or_default()
+    }
+
     fn status_line(&self) -> String {
-        let mut parts = vec![self.source_status.clone()];
-        if self.connected {
-            parts.push(format!("{} targets", self.store.target_count()));
-        }
-        let across = self.view.width / self.view.px_per_nm;
-        parts.push(format!("{across:.0} nm across"));
-        if !self.notice.is_empty() {
-            parts.push(self.notice.clone());
-        }
-        if !self.command_notice.is_empty() {
-            parts.push(self.command_notice.clone());
-        }
+        let mut parts = vec![self.source_status.clone(), self.notice.clone()];
         parts.retain(|p| !p.is_empty());
-        parts.join("  ·  ")
+        parts.join(" - ")
+    }
+
+    /// Sends a command if the source takes them; does nothing otherwise.
+    fn command(&mut self, make: impl FnOnce(u64) -> ClientMessage) {
+        if !self.store.accepts_commands() {
+            return;
+        }
+        self.next_command_id += 1;
+        self.source.send(make(self.next_command_id));
+    }
+
+    fn select(&mut self, callsign: &str) {
+        let callsign = callsign.to_owned();
+        self.command(|id| ClientMessage::Select(AircraftCommand { id, callsign }));
+    }
+
+    fn menu_top(&self) -> i32 {
+        if self.menu_bar {
+            (situ::MENU_HEIGHT as f32 * self.style.scale).round() as i32
+        } else {
+            0
+        }
+    }
+
+    /// A click (press and release without moving) at a physical pixel.
+    fn click(&mut self, button: i32, x: f64, y: f64) {
+        let (xi, yi) = (x as i32, y as i32);
+        if self.menu_bar && yi < self.menu_top() {
+            if button == 0 {
+                if let Some(b) = self.layout.button(xi, yi) {
+                    self.menu_button(b);
+                }
+            }
+            return;
+        }
+        let Some(hit) = self.layout.hit(xi, yi).cloned() else {
+            return;
+        };
+        let cs = hit.callsign;
+        let tracked_by_me = self
+            .store
+            .track(&cs)
+            .and_then(|t| Aircraft::new(t, &self.store, &self.situ))
+            .is_some_and(|a| a.tracked_by_me);
+        let handoff_to_me = self
+            .store
+            .track(&cs)
+            .and_then(|t| Aircraft::new(t, &self.store, &self.situ))
+            .is_some_and(|a| a.handoff_to_me);
+        match (button, hit.part) {
+            (0, Part::Symbol) => {
+                self.select(&cs);
+                // Bravo opens to alpha; alpha closes unless it is mine,
+                // ALL is on, or it was opened for another reason.
+                if !self.situ.opened.remove(&cs) && !tracked_by_me && !self.situ.all {
+                    self.situ.opened.insert(cs);
+                }
+            }
+            (0, Part::Callsign) => {
+                self.select(&cs);
+                if handoff_to_me {
+                    let callsign = cs.clone();
+                    self.command(|id| {
+                        ClientMessage::Handoff(Handoff {
+                            id,
+                            callsign,
+                            action: HandoffAction::Accept,
+                            to: String::new(),
+                        })
+                    });
+                }
+            }
+            (0, Part::Altitude) => {
+                if self.situ.ext && !self.situ.ext_alt.remove(&cs) {
+                    self.situ.ext_alt.insert(cs);
+                }
+            }
+            (_, Part::Symbol | Part::Callsign | Part::AircraftType | Part::Squawk) => {
+                self.select(&cs);
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn menu_button(&mut self, button: MenuButton) {
+        match button {
+            MenuButton::AltFilterToggle => self.situ.filter_on = !self.situ.filter_on,
+            MenuButton::All => self.situ.all = !self.situ.all,
+            MenuButton::Ext => {
+                self.situ.ext = !self.situ.ext;
+                if !self.situ.ext {
+                    self.situ.ext_alt.clear();
+                }
+            }
+            // Panels and tools not built yet.
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Moves a dragged alpha tag, with the plug-in's limits and snaps.
+    fn drag_tag(&mut self, callsign: &str, start: (i32, i32), dx: f64, dy: f64) {
+        let s = self.style.scale as f64;
+        let (mut x, mut y) = (
+            start.0 + (dx / s).round() as i32,
+            start.1 + (dy / s).round() as i32,
+        );
+        let width = 60;
+        x = x.clamp(-60 - width, 60);
+        y = y.clamp(-45 - 25, 45);
+        if x > -width / 2 && x < 3 {
+            x = 3;
+        } else if x > -width && x <= -width / 2 {
+            x = -width;
+        }
+        if y > -14 && y < 0 {
+            y = -7;
+        }
+        self.situ.tag_offsets.insert(callsign.to_owned(), (x, y));
+        if self.situ.all {
+            self.situ.opened.insert(callsign.to_owned());
+        }
+        self.dirty = true;
     }
 
     fn render(&mut self) -> Option<Image> {
         let (w, h) = (self.view.width as u32, self.view.height as u32);
-        let list = situ_render::scope::build_filtered(
-            self.prepared.as_ref(),
+        self.situ.my_id = self.my_id();
+        let mut list =
+            situ_render::scope::build_map(self.prepared.as_ref(), &self.view, &self.style);
+        let top = self.menu_top();
+        self.layout = situ::draw(
+            &mut list,
             &self.store,
             &self.projection,
             &self.view,
-            &self.style,
-            self.filter,
+            self.style.scale,
+            &self.situ,
+            top,
         );
+        if self.menu_bar {
+            let s = self.style.scale as f64;
+            let jurisdiction = self
+                .store
+                .tracks()
+                .filter_map(|t| Aircraft::new(t, &self.store, &self.situ))
+                .filter(|a| a.tracked_by_me)
+                .count();
+            let info = MenuInfo {
+                jurisdiction,
+                range_nm: self.view.width / self.view.px_per_nm,
+                px_per_nm: self.view.px_per_nm / s,
+                map_name: self
+                    .sector
+                    .as_ref()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+            };
+            situ::draw_menu_bar(
+                &mut list,
+                (self.view.width / s) as i32,
+                self.style.scale,
+                &self.situ,
+                &info,
+                &mut self.layout,
+            );
+        }
         let pixmap = self.rasterizer.render(&list, w, h)?;
         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pixmap.data(), w, h);
         Some(Image::from_rgba8_premultiplied(buffer))
@@ -522,25 +533,13 @@ fn main() {
 
 fn run(options: Options) -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
-    ui.set_address(options.address.clone().into());
 
     let mut notice = String::new();
     let sector = options
         .sector
         .as_ref()
         .and_then(|path| match SectorData::load(path) {
-            Ok(sector) => {
-                notice = format!(
-                    "{} ({} lines)",
-                    if sector.name.is_empty() {
-                        "sector"
-                    } else {
-                        &sector.name
-                    },
-                    sector.segment_count()
-                );
-                Some(sector)
-            }
+            Ok(sector) => Some(sector),
             Err(e) => {
                 notice = format!("sector file {}: {e}", path.display());
                 None
@@ -559,26 +558,27 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         .asr_dir
         .clone()
         .or_else(|| Some(options.sector.as_ref()?.parent()?.to_path_buf()));
-    let mut asr_files = Vec::new();
     let mut symbology_file = options.symbology.clone();
     if let Some(dir) = &search_dir {
         let look_for_symbology = symbology_file.is_none();
-        find_display_files(dir, 4, &mut asr_files, &mut |path| {
+        find_display_files(dir, 4, &mut Vec::new(), &mut |path| {
             if look_for_symbology && symbology_file.is_none() {
                 symbology_file = Some(path.to_path_buf());
             }
         });
     }
-    asr_files.sort_by_key(|p| p.file_name().map(|n| n.to_ascii_lowercase()));
-    if let Some(path) = &options.asr {
-        if !asr_files.contains(path) {
-            asr_files.insert(0, path.clone());
-        }
-    }
     let mut style = Style::default();
     if let Some(Ok(symbology)) = symbology_file.as_deref().map(Symbology::load) {
         style.apply_symbology(&symbology);
     }
+    let asr = match options.asr.as_deref().map(Asr::load) {
+        Some(Ok(asr)) => Some(asr),
+        Some(Err(e)) => {
+            notice = format!("display file: {e}");
+            None
+        }
+        None => None,
+    };
 
     let fixed_center = options
         .center
@@ -589,47 +589,28 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         view: View::new(1.0, 1.0, DEFAULT_PX_PER_NM),
         sector,
         free_text,
-        asr_files,
         asr: None,
-        filter: AltitudeFilter::default(),
+        menu_bar: true,
+        situ: SituState::default(),
+        layout: Layout::default(),
         pending_area: None,
         prepared: None,
         style,
         rasterizer: Rasterizer::new(),
         source: source::spawn(options.source),
-        token: options.token,
         source_status: String::new(),
         notice,
         connected: false,
         auto_center: fixed_center.is_none(),
-        last_drag: None,
         press: None,
-        menu_callsign: String::new(),
         next_command_id: 0,
-        pending: HashMap::new(),
-        command_notice: String::new(),
         dirty: true,
         started: Instant::now(),
     }));
-    app.borrow_mut()
-        .set_projection(fixed_center.unwrap_or(DEFAULT_CENTER));
-
-    // Entry 0 of the menu shows the whole sector file.
-    let mut names: Vec<SharedString> = vec!["All of sector file".into()];
-    names.extend(app.borrow().asr_files.iter().map(|p| {
-        p.file_stem()
-            .map(|n| n.to_string_lossy().trim().to_owned())
-            .unwrap_or_default()
-            .into()
-    }));
-    ui.set_asr_names(ModelRc::new(VecModel::from(names)));
-    if let Some(path) = &options.asr {
+    {
         let mut app = app.borrow_mut();
-        let index = app.asr_files.iter().position(|p| p == path);
-        if app.select_asr(index) {
-            ui.set_asr_index(index.map_or(0, |i| i as i32 + 1));
-        }
-        show_filter(&ui, app.filter);
+        app.set_projection(fixed_center.unwrap_or(DEFAULT_CENTER));
+        app.open_asr(asr);
     }
 
     // Slint reports logical pixels; the scope works in physical ones.
@@ -642,74 +623,75 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         }
     };
 
-    ui.on_drag_started({
+    ui.on_pointer({
         let (app, scale) = (app.clone(), scale.clone());
-        move |x, y| {
+        move |kind, button, x, y| {
             let s = scale();
-            app.borrow_mut().last_drag = Some((x as f64 * s, y as f64 * s));
-        }
-    });
-    ui.on_dragged({
-        let (app, scale) = (app.clone(), scale.clone());
-        move |x, y| {
-            let s = scale();
-            let (x, y) = (x as f64 * s, y as f64 * s);
+            let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
-            if let Some((px, py)) = app.last_drag.replace((x, y)) {
-                app.view.pan_px(x - px, y - py);
-                app.auto_center = false;
-                app.dirty = true;
+            if kind == 0 {
+                // Middle button on an alpha tag item starts a tag drag.
+                let tag = (button == 2)
+                    .then(|| app.layout.hit(at.0 as i32, at.1 as i32).cloned())
+                    .flatten()
+                    .filter(|h| h.part != Part::Symbol && h.part != Part::Squawk)
+                    .map(|h| {
+                        let offset = app
+                            .situ
+                            .tag_offsets
+                            .get(&h.callsign)
+                            .copied()
+                            .unwrap_or(situ::DEFAULT_TAG_OFFSET);
+                        (h.callsign, offset)
+                    });
+                app.press = Some(Press {
+                    button,
+                    start: at,
+                    last: at,
+                    moved: false,
+                    tag,
+                });
+                return;
             }
-        }
-    });
-    ui.on_pressed({
-        let (app, scale) = (app.clone(), scale.clone());
-        move |x, y| {
-            let s = scale();
-            app.borrow_mut().press = Some((x as f64 * s, y as f64 * s));
-        }
-    });
-    ui.on_released({
-        let (app, scale) = (app.clone(), scale.clone());
-        move |x, y| {
-            let s = scale();
-            let (x, y) = (x as f64 * s, y as f64 * s);
-            let mut app = app.borrow_mut();
-            let Some((px, py)) = app.press.take() else {
+            let Some(press) = app.press.take() else {
                 return;
             };
-            if (x - px).hypot(y - py) > CLICK_SLOP_PX {
-                return;
-            }
-            if let Some(hit) = app.hit(x, y) {
-                app.select(hit.callsign());
+            if press.button == button && !press.moved {
+                app.click(button, at.0, at.1);
+            } else if press.button != button {
+                app.press = Some(press);
             }
         }
     });
-    ui.on_menu_requested({
+    ui.on_moved({
         let (app, scale) = (app.clone(), scale.clone());
-        let weak = ui.as_weak();
         move |x, y| {
-            let Some(ui) = weak.upgrade() else { return };
             let s = scale();
+            let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
-            let Some(hit) = app.hit(x as f64 * s, y as f64 * s) else {
+            let Some(mut press) = app.press.take() else {
                 return;
             };
-            if app.prepare_menu(hit.callsign(), &ui) {
-                ui.set_menu_x(x);
-                ui.set_menu_y(y);
-                drop(app);
-                ui.invoke_show_menu();
+            if (at.0 - press.start.0).hypot(at.1 - press.start.1) > CLICK_SLOP_PX {
+                press.moved = true;
             }
-        }
-    });
-    ui.on_menu_action({
-        let app = app.clone();
-        let weak = ui.as_weak();
-        move |action| {
-            let Some(ui) = weak.upgrade() else { return };
-            app.borrow_mut().menu_action(&action, &ui);
+            if press.moved {
+                match (press.button, &press.tag) {
+                    // Right-drag pans, as in EuroScope.
+                    (1, _) => {
+                        app.view.pan_px(at.0 - press.last.0, at.1 - press.last.1);
+                        app.auto_center = false;
+                        app.dirty = true;
+                    }
+                    (2, Some((callsign, start))) => {
+                        let (callsign, start) = (callsign.clone(), *start);
+                        app.drag_tag(&callsign, start, at.0 - press.start.0, at.1 - press.start.1);
+                    }
+                    _ => {}
+                }
+            }
+            press.last = at;
+            app.press = Some(press);
         }
     });
     ui.on_zoomed({
@@ -721,57 +703,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let factor = (delta as f64 / 400.0).clamp(-1.0, 1.0).exp();
             app.view.zoom_at(x as f64 * s, y as f64 * s, factor);
             app.dirty = true;
-        }
-    });
-    ui.on_asr_selected({
-        let app = app.clone();
-        let weak = ui.as_weak();
-        move |index| {
-            let mut app = app.borrow_mut();
-            app.select_asr((index as usize).checked_sub(1));
-            if let Some(ui) = weak.upgrade() {
-                show_filter(&ui, app.filter);
-            }
-        }
-    });
-    ui.on_filter_changed({
-        let app = app.clone();
-        move |low, high| {
-            let mut app = app.borrow_mut();
-            // Typed in hundreds of feet, as on the real displays.
-            let level = |s: &str| s.trim().parse::<i32>().map_or(0, |v| v.max(0) * 100);
-            app.filter = AltitudeFilter {
-                below_ft: level(&low),
-                above_ft: level(&high),
-            };
-            app.dirty = true;
-        }
-    });
-    ui.on_connect_requested({
-        let app = app.clone();
-        move |address| {
-            let mut app = app.borrow_mut();
-            let address = address.trim().to_owned();
-            if address.is_empty() {
-                return;
-            }
-            // A bare host means the default port.
-            let address = if address.contains(':') {
-                address
-            } else {
-                format!("{address}:{DEFAULT_PORT}")
-            };
-            let token = app.token.clone();
-            app.auto_center = app.sector.is_none();
-            app.switch_source(SourceSpec::Bridge { address, token });
-        }
-    });
-    ui.on_demo_requested({
-        let app = app.clone();
-        move || {
-            let mut app = app.borrow_mut();
-            app.auto_center = app.sector.is_none();
-            app.switch_source(SourceSpec::Demo { count: DEMO_COUNT });
         }
     });
 
@@ -786,15 +717,20 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let mut app = app.borrow_mut();
             app.drain_source();
 
+            // Blinking items swap colour every half second.
+            let tick = (app.now() * 2.0) as u64 % 2 == 1;
+            if tick != app.situ.half_sec_tick {
+                app.situ.half_sec_tick = tick;
+                app.dirty = true;
+            }
+
             let s = ui.window().scale_factor();
             let width = (ui.get_scope_width() * s).round().max(1.0) as f64;
             let height = (ui.get_scope_height() * s).round().max(1.0) as f64;
             if width != app.view.width || height != app.view.height || s != app.style.scale {
                 app.view.width = width;
                 app.view.height = height;
-                if s != app.style.scale {
-                    app.style.scale = s;
-                }
+                app.style.scale = s;
                 app.dirty = true;
             }
             app.fit_pending_area();
@@ -805,7 +741,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     ui.set_scope(image);
                 }
                 ui.set_status(app.status_line().into());
-                ui.set_connected(app.connected);
             }
 
             if let Some(path) = &screenshot {
@@ -824,18 +759,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
-}
-
-fn show_filter(ui: &MainWindow, filter: AltitudeFilter) {
-    let level = |ft: i32| {
-        if ft > 0 {
-            format!("{:03}", ft / 100)
-        } else {
-            String::new()
-        }
-    };
-    ui.set_filter_low(level(filter.below_ft).into());
-    ui.set_filter_high(level(filter.above_ft).into());
 }
 
 /// Collects `.asr` files under `dir`, and reports any file that looks like

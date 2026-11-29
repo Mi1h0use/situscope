@@ -24,6 +24,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 47810;
 
 /// Messages sent by the bridge (or by a simulator / replay standing in for it).
+// Messages live only until they are applied, so their size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
