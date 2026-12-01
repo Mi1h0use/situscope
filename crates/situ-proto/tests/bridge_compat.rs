@@ -21,7 +21,7 @@ fn parses_messages_written_by_the_bridge() {
         .lines()
         .map(|l| decode_server(l).unwrap_or_else(|e| panic!("{l}: {e}")))
         .collect();
-    assert_eq!(msgs.len(), 15);
+    assert_eq!(msgs.len(), 16);
     assert!(
         !msgs.contains(&ServerMessage::Unknown),
         "every sample must be understood"
@@ -59,6 +59,17 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(f.remarks, "PBN/A1B1 STS/MEDEVAC");
     assert_eq!((f.assigned_speed_kt, f.assigned_mach), (250, 78));
     assert_eq!((f.sector_entry_minutes, f.sector_exit_minutes), (0, 2));
+    assert_eq!(
+        (f.sid.as_str(), f.departure_runway.as_str()),
+        ("CYUL5", "24L")
+    );
+    assert_eq!(f.ground_state, "TAXI");
+    assert!(f.cleared);
+    assert_eq!((f.assigned_heading, f.direct_to.as_str()), (240, "KANUR"));
+    let exit = f.exit.as_ref().unwrap();
+    assert_eq!((exit.point.as_str(), exit.altitude_ft), ("KANUR", 24000));
+    assert_eq!((exit.point_state, exit.altitude_state), (4, 2));
+    assert!(f.entry.is_none());
     assert_eq!(f.distance_to_destination_nm, 271.5);
 
     let ServerMessage::Target(t) = &msgs[3] else {
@@ -122,7 +133,16 @@ fn parses_messages_written_by_the_bridge() {
         panic!("{:?}", msgs[12])
     };
     assert!(r.ok && r.message.is_empty());
-    assert_eq!(msgs[14], ServerMessage::Synced);
+    let ServerMessage::ActiveAirports(a) = &msgs[14] else {
+        panic!("{:?}", msgs[14])
+    };
+    assert_eq!(a.departure, ["CYUL"]);
+    assert_eq!(a.arrival, ["CYUL", "CYOW"]);
+    assert_eq!(
+        (a.runways[0].runway.as_str(), a.runways[0].departure),
+        ("24L", true)
+    );
+    assert_eq!(msgs[15], ServerMessage::Synced);
 }
 
 struct Bridge {
@@ -216,15 +236,17 @@ fn bridge_server_session() {
             msg => dump.push(msg),
         }
     }
-    // Controller, plan and target for ACA123, and the ASEL. CFABC was removed
+    // Controller, plan and target for ACA123, the ASEL and the active
+    // airports. CFABC was removed
     // before we connected and each entity appears once despite being
     // published twice.
-    assert_eq!(dump.len(), 4, "{dump:?}");
+    assert_eq!(dump.len(), 5, "{dump:?}");
     assert!(dump.iter().all(|m| match m {
         ServerMessage::Controller(c) => c.callsign == "MTL_CTR",
         ServerMessage::FlightPlan(f) => f.callsign == "ACA123",
         ServerMessage::Target(t) => t.callsign == "ACA123",
         ServerMessage::Asel(a) => a.callsign == "ACA123",
+        ServerMessage::ActiveAirports(_) => true,
         _ => false,
     }));
 

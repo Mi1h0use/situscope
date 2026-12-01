@@ -87,6 +87,13 @@ public:
         return *this;
     }
 
+    // A value that is already JSON.
+    Object& raw(const char* key, const std::string& json) {
+        this->key(key);
+        out_ += json;
+        return *this;
+    }
+
     Object& boolean(const char* key, bool value) {
         this->key(key);
         out_ += value ? "true" : "false";
@@ -331,7 +338,71 @@ std::string toLine(const FlightPlan& f) {
     if (f.distanceToDestinationNm >= 0) {
         o.number("distance_to_destination_nm", f.distanceToDestinationNm, 1);
     }
+    o.optStr("sid", f.sid)
+        .optStr("star", f.star)
+        .optStr("departure_runway", f.departureRunway)
+        .optStr("arrival_runway", f.arrivalRunway)
+        .optStr("ground_state", f.groundState);
+    if (f.cleared) o.boolean("cleared", true);
+    if (f.assignedHeading > 0) o.integer("assigned_heading", f.assignedHeading);
+    o.optStr("direct_to", f.directTo);
+    auto coordination = [](const FlightPlan::Coordination& c) {
+        std::string json = "{";
+        bool first = true;
+        auto sep = [&] {
+            if (!first) json += ',';
+            first = false;
+        };
+        if (!c.point.empty()) {
+            sep();
+            json += "\"point\":";
+            appendEscaped(json, c.point);
+        }
+        if (c.altitudeFt > 0) {
+            sep();
+            json += "\"altitude_ft\":" + std::to_string(c.altitudeFt);
+        }
+        if (c.pointState > 0) {
+            sep();
+            json += "\"point_state\":" + std::to_string(c.pointState);
+        }
+        if (c.altitudeState > 0) {
+            sep();
+            json += "\"altitude_state\":" + std::to_string(c.altitudeState);
+        }
+        return json + "}";
+    };
+    if (!f.entry.point.empty() || f.entry.altitudeFt > 0) o.raw("entry", coordination(f.entry));
+    if (!f.exit.point.empty() || f.exit.altitudeFt > 0) o.raw("exit", coordination(f.exit));
     return o.done();
+}
+
+std::string toLine(const ActiveAirports& a) {
+    auto names = [](const std::vector<std::string>& v) {
+        std::string json = "[";
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i) json += ',';
+            appendEscaped(json, v[i]);
+        }
+        return json + "]";
+    };
+    std::string runways = "[";
+    for (size_t i = 0; i < a.runways.size(); ++i) {
+        const ActiveRunway& r = a.runways[i];
+        if (i) runways += ',';
+        runways += "{\"airport\":";
+        appendEscaped(runways, r.airport);
+        runways += ",\"runway\":";
+        appendEscaped(runways, r.runway);
+        runways += std::string(",\"departure\":") + (r.departure ? "true" : "false");
+        runways += std::string(",\"arrival\":") + (r.arrival ? "true" : "false") + "}";
+    }
+    runways += "]";
+    return Object("active_airports")
+        .raw("departure", names(a.departure))
+        .raw("arrival", names(a.arrival))
+        .raw("runways", runways)
+        .done();
 }
 
 std::string toLine(const Controller& c) {

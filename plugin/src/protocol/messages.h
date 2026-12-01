@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace situ {
 
@@ -57,6 +58,35 @@ struct FlightPlan {
     int sectorEntryMinutes = -1;
     int sectorExitMinutes = -1;
     double distanceToDestinationNm = -1.0;
+    std::string sid;
+    std::string star;
+    std::string departureRunway;
+    std::string arrivalRunway;
+    std::string groundState;
+    bool cleared = false;
+    int assignedHeading = 0;
+    std::string directTo;
+    struct Coordination {
+        std::string point;
+        int altitudeFt = 0;
+        int pointState = 0;
+        int altitudeState = 0;
+    };
+    Coordination entry;
+    Coordination exit;
+};
+
+struct ActiveRunway {
+    std::string airport;
+    std::string runway;
+    bool departure = false;
+    bool arrival = false;
+};
+
+struct ActiveAirports {
+    std::vector<std::string> departure;
+    std::vector<std::string> arrival;
+    std::vector<ActiveRunway> runways;
 };
 
 struct Controller {
@@ -77,6 +107,7 @@ std::string helloLine(const std::string& source, const std::string& version,
 std::string toLine(const Target& target);
 std::string toLine(const FlightPlan& flightPlan);
 std::string toLine(const Controller& controller);
+std::string toLine(const ActiveAirports& airports);
 std::string removeAircraftLine(const std::string& callsign);
 std::string removeTargetLine(const std::string& callsign);
 std::string removeControllerLine(const std::string& callsign);

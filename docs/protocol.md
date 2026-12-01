@@ -115,6 +115,14 @@ or `t`, the controller-assigned one if set. `assigned_speed_kt` and
 aircraft enters and leaves the logged-in position's sectors (entry 0 when
 already inside), omitted when it never enters them.
 `distance_to_destination_nm` is omitted when unknown.
+`sid`, `star`, `departure_runway` and `arrival_runway` are the assigned
+ones. `ground_state` is EuroScope's (`STUP`, `PUSH`, `TAXI`, `DEPA`, ...),
+`cleared` the clearance-received flag, `assigned_heading` in degrees,
+`direct_to` the point cleared direct to. `entry` and `exit` describe sector
+entry and exit coordination: `point`, `altitude_ft`, and `point_state` /
+`altitude_state` (1 none, 2 requested by me, 3 requested by another
+controller, 4 accepted, 5 refused, 6 manually accepted). Empty values are
+omitted.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,
@@ -132,6 +140,14 @@ An online controller. `facility`: 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP/DEP,
 
 `aircraft` removes both the target and the flight plan of that callsign.
 `target` removes only the position, for an aircraft that stopped reporting.
+
+```json
+{"type":"active_airports","departure":["CYUL"],"arrival":["CYUL","CYOW"],
+ "runways":[{"airport":"CYUL","runway":"24L","departure":true,"arrival":false}]}
+```
+
+Airports and runways active for departure and arrival in EuroScope. Sent
+on connection and whenever they change.
 
 ```json
 {"type":"asel","callsign":"ACA123"}

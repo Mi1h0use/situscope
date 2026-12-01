@@ -42,6 +42,8 @@ pub enum ServerMessage {
     Asel(Asel),
     /// Outcome of one command, sent only to the display that sent it.
     Result(CommandResult),
+    /// Airports and runways active for departure and arrival.
+    ActiveAirports(ActiveAirports),
     /// Any message type this build does not know about.
     #[serde(other)]
     Unknown,
@@ -249,6 +251,76 @@ pub struct FlightPlan {
     /// Distance still to fly to the destination; negative when unknown.
     #[serde(default = "minus_one_f", skip_serializing_if = "is_negative_f")]
     pub distance_to_destination_nm: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub star: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub departure_runway: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arrival_runway: String,
+    /// EuroScope's ground state, e.g. `STUP`, `PUSH`, `TAXI`, `DEPA`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ground_state: String,
+    /// The clearance-received flag.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cleared: bool,
+    /// Degrees; 0 when none is assigned.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_heading: i32,
+    /// Point the aircraft was cleared direct to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub direct_to: String,
+    /// Sector entry and exit coordination: point, level and the state of
+    /// each ([`Coordination`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Coordination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Coordination>,
+}
+
+/// A coordination point and level, as EuroScope tracks them for sector
+/// entry and exit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Coordination {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub point: String,
+    /// 0 when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub altitude_ft: i32,
+    /// [`COORDINATION_NONE`] and the others below.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub point_state: i32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub altitude_state: i32,
+}
+
+/// Coordination states, as EuroScope numbers them.
+pub const COORDINATION_NONE: i32 = 1;
+pub const COORDINATION_REQUESTED_BY_ME: i32 = 2;
+pub const COORDINATION_REQUESTED_BY_OTHER: i32 = 3;
+pub const COORDINATION_ACCEPTED: i32 = 4;
+pub const COORDINATION_REFUSED: i32 = 5;
+pub const COORDINATION_MANUAL_ACCEPTED: i32 = 6;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ActiveAirports {
+    #[serde(default)]
+    pub departure: Vec<String>,
+    #[serde(default)]
+    pub arrival: Vec<String>,
+    #[serde(default)]
+    pub runways: Vec<ActiveRunway>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ActiveRunway {
+    pub airport: String,
+    pub runway: String,
+    #[serde(default)]
+    pub departure: bool,
+    #[serde(default)]
+    pub arrival: bool,
 }
 
 fn minus_one_f() -> f64 {
@@ -288,6 +360,16 @@ impl Default for FlightPlan {
             sector_entry_minutes: -1,
             sector_exit_minutes: -1,
             distance_to_destination_nm: -1.0,
+            sid: String::new(),
+            star: String::new(),
+            departure_runway: String::new(),
+            arrival_runway: String::new(),
+            ground_state: String::new(),
+            cleared: false,
+            assigned_heading: 0,
+            direct_to: String::new(),
+            entry: None,
+            exit: None,
         }
     }
 }

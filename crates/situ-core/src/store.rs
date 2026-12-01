@@ -37,6 +37,7 @@ pub struct TrafficStore {
     synced: bool,
     /// Callsign of the selected aircraft at the source, empty if none.
     asel: String,
+    airports: situ_proto::ActiveAirports,
 }
 
 impl TrafficStore {
@@ -72,6 +73,12 @@ impl TrafficStore {
             }
             ServerMessage::Controller(c) => {
                 self.controllers.insert(c.callsign.clone(), c);
+            }
+            ServerMessage::ActiveAirports(a) => {
+                if self.airports == a {
+                    return false;
+                }
+                self.airports = a;
             }
             ServerMessage::Asel(a) => {
                 if self.asel == a.callsign {
@@ -123,6 +130,12 @@ impl TrafficStore {
         self.source = None;
         self.synced = false;
         self.asel.clear();
+        self.airports = Default::default();
+    }
+
+    /// Airports and runways active at the source.
+    pub fn active_airports(&self) -> &situ_proto::ActiveAirports {
+        &self.airports
     }
 
     /// The selected aircraft at the source, if any.

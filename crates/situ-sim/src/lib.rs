@@ -5,8 +5,9 @@
 use std::io::BufRead;
 
 use situ_proto::{
-    Asel, ClientMessage, Controller, FlightPlan, FlightPlanState, HandoffAction, Recorded,
-    ServerHello, ServerMessage, Target, CAPABILITY_COMMANDS, PROTOCOL_VERSION,
+    ActiveAirports, ActiveRunway, Asel, ClientMessage, Controller, FlightPlan, FlightPlanState,
+    HandoffAction, Recorded, ServerHello, ServerMessage, Target, CAPABILITY_COMMANDS,
+    PROTOCOL_VERSION,
 };
 
 pub mod server;
@@ -75,6 +76,8 @@ struct Aircraft {
     plan: FlightPlan,
     /// Separated from its flight plan by a command.
     uncorrelated: bool,
+    /// Waiting at CYUL for departure; does not move.
+    on_ground: bool,
 }
 
 /// Aircraft wandering inside a circle around the centre.
@@ -86,6 +89,7 @@ pub struct Generator {
     radius_nm: f64,
     asel: String,
     until_handoff_s: f64,
+    until_distance_s: f64,
 }
 
 impl Generator {
@@ -170,18 +174,22 @@ impl Generator {
                 target_alt,
                 squawk,
                 uncorrelated: false,
+                on_ground: false,
             });
         }
         // Colliding random callsigns would make two aircraft share a track.
         aircraft.sort_by(|a, b| a.callsign.cmp(&b.callsign));
         aircraft.dedup_by(|a, b| a.callsign == b.callsign);
+        let mut events = Rng(seed ^ 0x5eed_5eed_5eed_5eed);
+        aircraft.extend(ground_departures(&mut events));
         Self {
             rng,
-            events: Rng(seed ^ 0x5eed_5eed_5eed_5eed),
+            events,
             aircraft,
             radius_nm,
             asel: String::new(),
             until_handoff_s: HANDOFF_EVERY_S,
+            until_distance_s: 10.0,
         }
     }
 
@@ -225,9 +233,27 @@ impl Generator {
             }),
         ];
         for a in &self.aircraft {
-            out.push(ServerMessage::FlightPlan(published(&a.plan)));
+            out.push(ServerMessage::FlightPlan(published(a)));
             out.push(ServerMessage::Target(a.target(0.0)));
         }
+        out.push(ServerMessage::ActiveAirports(ActiveAirports {
+            departure: vec!["CYUL".into()],
+            arrival: vec!["CYUL".into()],
+            runways: vec![
+                ActiveRunway {
+                    airport: "CYUL".into(),
+                    runway: "24L".into(),
+                    departure: true,
+                    arrival: false,
+                },
+                ActiveRunway {
+                    airport: "CYUL".into(),
+                    runway: "24R".into(),
+                    departure: false,
+                    arrival: true,
+                },
+            ],
+        }));
         if !self.asel.is_empty() {
             out.push(ServerMessage::Asel(Asel {
                 callsign: self.asel.clone(),
@@ -241,6 +267,10 @@ impl Generator {
     pub fn step(&mut self, dt_s: f64) -> Vec<ServerMessage> {
         let mut out = Vec::with_capacity(self.aircraft.len());
         for a in &mut self.aircraft {
+            if a.on_ground {
+                out.push(ServerMessage::Target(a.target(0.0)));
+                continue;
+            }
             let d_north = (a.lat - CENTER_LAT) * 60.0;
             let d_east = (a.lon - CENTER_LON) * 60.0 * CENTER_LAT.to_radians().cos();
             let dist = d_north.hypot(d_east);
@@ -283,7 +313,18 @@ impl Generator {
                 plan.tracking_controller = NEIGHBOUR.into();
                 plan.handoff_target = MY_CALLSIGN.into();
                 plan.state = FlightPlanState::TransferToMe;
-                out.push(ServerMessage::FlightPlan(published(plan)));
+                out.push(ServerMessage::FlightPlan(published(&self.aircraft[i])));
+            }
+        }
+
+        // Arrivals into CYUL report their distance to go now and then.
+        self.until_distance_s -= dt_s;
+        if self.until_distance_s <= 0.0 {
+            self.until_distance_s += 10.0;
+            for a in &self.aircraft {
+                if a.plan.destination == "CYUL" && !a.on_ground {
+                    out.push(ServerMessage::FlightPlan(published(a)));
+                }
             }
         }
         out
@@ -378,7 +419,7 @@ impl Generator {
             ClientMessage::Hello(_) | ClientMessage::Unknown => unreachable!(),
         };
         let updates = if result.is_ok() {
-            vec![ServerMessage::FlightPlan(published(&a.plan))]
+            vec![ServerMessage::FlightPlan(published(a))]
         } else {
             Vec::new()
         };
@@ -405,7 +446,8 @@ fn position_id(callsign: &str) -> &'static str {
 
 /// A flight plan as the bridge would send it, with the derived fields
 /// filled in.
-fn published(plan: &FlightPlan) -> FlightPlan {
+fn published(a: &Aircraft) -> FlightPlan {
+    let plan = &a.plan;
     let jet = plan.wake != "L";
     FlightPlan {
         tracking_id: position_id(&plan.tracking_controller).into(),
@@ -427,8 +469,57 @@ fn published(plan: &FlightPlan) -> FlightPlan {
         } else {
             -1
         },
+        distance_to_destination_nm: if plan.destination == "CYUL" {
+            let d_north = (a.lat - CENTER_LAT) * 60.0;
+            let d_east = (a.lon - CENTER_LON) * 60.0 * CENTER_LAT.to_radians().cos();
+            d_north.hypot(d_east)
+        } else {
+            -1.0
+        },
         ..plan.clone()
     }
+}
+
+/// A few aircraft parked at CYUL in different ground states, for the
+/// departure list.
+fn ground_departures(rng: &mut Rng) -> Vec<Aircraft> {
+    let states = ["", "STUP", "PUSH", "TAXI"];
+    (0..4)
+        .map(|i| {
+            let callsign = format!("{}{}", rng.pick(AIRLINES), 600 + rng.next() % 300);
+            let (ty, wake) = *rng.pick(&TYPES[..7]);
+            let destination = *rng.pick(&AIRPORTS[1..]);
+            let squawk = format!("{:04o}", 0o2000 + rng.next() % 0o1000);
+            Aircraft {
+                plan: FlightPlan {
+                    callsign: callsign.clone(),
+                    aircraft_type: ty.into(),
+                    wake: wake.into(),
+                    rules: "I".into(),
+                    origin: "CYUL".into(),
+                    destination: destination.into(),
+                    cruise_altitude_ft: 35000,
+                    assigned_squawk: squawk.clone(),
+                    sid: "CYUL5".into(),
+                    departure_runway: "24L".into(),
+                    ground_state: states[i].into(),
+                    cleared: i >= 1,
+                    ..Default::default()
+                },
+                callsign,
+                lat: CENTER_LAT + 0.004 * i as f64,
+                lon: CENTER_LON - 0.006 * i as f64,
+                track: 240.0,
+                turn_rate: 0.0,
+                gs: 0.0,
+                alt: 118.0,
+                target_alt: 118.0,
+                squawk,
+                uncorrelated: false,
+                on_ground: true,
+            }
+        })
+        .collect()
 }
 
 fn letter(rng: &mut Rng) -> char {
@@ -498,7 +589,11 @@ mod tests {
         assert_eq!(a.snapshot(), b.snapshot());
         let first = a.step(1.0);
         assert_eq!(first, b.step(1.0));
-        assert_eq!(first.len(), a.len());
+        let targets = first
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::Target(_)))
+            .count();
+        assert_eq!(targets, a.len());
         let later = a.step(1.0);
         assert_ne!(first, later);
         assert!(matches!(a.snapshot().last(), Some(ServerMessage::Synced)));
@@ -513,7 +608,7 @@ mod tests {
         }
         for m in last {
             let ServerMessage::Target(t) = m else {
-                panic!()
+                continue;
             };
             let d = ((t.lat - CENTER_LAT) * 60.0).hypot((t.lon - CENTER_LON) * 42.0);
             assert!(d < 200.0, "{} wandered {d} nm away", t.callsign);

@@ -35,6 +35,7 @@ public:
     void OnControllerPositionUpdate(EuroScopePlugIn::CController controller) override;
     void OnControllerDisconnect(EuroScopePlugIn::CController controller) override;
     void OnTimer(int counter) override;
+    void OnAirportRunwayActivityChanged() override;
     bool OnCompileCommand(const char* commandLine) override;
 
 private:
@@ -48,6 +49,7 @@ private:
     void sweep();
     std::string currentHello();
     void publishAsel();
+    void publishAirports();
     void runCommands();
     std::string execute(const Command& command);
 

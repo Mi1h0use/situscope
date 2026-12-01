@@ -61,6 +61,16 @@ inline std::vector<Sample> sampleMessages() {
     plan.sectorEntryMinutes = 0;
     plan.sectorExitMinutes = 2;
     plan.distanceToDestinationNm = 271.46;
+    plan.sid = "CYUL5";
+    plan.departureRunway = "24L";
+    plan.groundState = "TAXI";
+    plan.cleared = true;
+    plan.assignedHeading = 240;
+    plan.directTo = "KANUR";
+    plan.exit.point = "KANUR";
+    plan.exit.altitudeFt = 24000;
+    plan.exit.pointState = 4;
+    plan.exit.altitudeState = 2;
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";
@@ -89,6 +99,7 @@ inline std::vector<Sample> sampleMessages() {
         {"", resultLine(18446744073709551615ull, false, "tracked by TOR_CTR")},
         {"", resultLine(2, true, "")},
         {"", errorLine("invalid token")},
+        {"airports", toLine(ActiveAirports{{"CYUL"}, {"CYUL", "CYOW"}, {{"CYUL", "24L", true, false}}})},
         {"", syncedLine()},
     };
 }

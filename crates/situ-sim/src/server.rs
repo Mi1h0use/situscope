@@ -87,6 +87,9 @@ impl Broadcaster {
             ServerMessage::Asel(_) => {
                 shared.cache.insert("asel".into(), line.clone());
             }
+            ServerMessage::ActiveAirports(_) => {
+                shared.cache.insert("airports".into(), line.clone());
+            }
             // Results go to one display only, see reply().
             ServerMessage::Result(_) => return,
             ServerMessage::Remove(r) => match r.kind {

@@ -109,6 +109,7 @@ void BridgePlugin::startServer() {
              rt = RadarTargetSelectNext(rt)) {
             publishTarget(rt);
         }
+        publishAirports();
         sweep();
     } else {
         say("Not running: " + error);
@@ -118,6 +119,37 @@ void BridgePlugin::startServer() {
 std::string BridgePlugin::currentHello() {
     return helloLine("euroscope-bridge", SITU_BRIDGE_VERSION, myCallsign_, transitionAltitude_,
                      !readOnly_);
+}
+
+// Airports and runways active in EuroScope, from the sector file.
+void BridgePlugin::publishAirports() {
+    ActiveAirports a;
+    SelectActiveSectorfile();
+    for (CSectorElement e = SectorFileElementSelectFirst(SECTOR_ELEMENT_AIRPORT); e.IsValid();
+         e = SectorFileElementSelectNext(e, SECTOR_ELEMENT_AIRPORT)) {
+        std::string name = text(e.GetName());
+        if (name.empty()) continue;
+        if (e.IsElementActive(true)) a.departure.push_back(name);
+        if (e.IsElementActive(false)) a.arrival.push_back(name);
+    }
+    for (CSectorElement e = SectorFileElementSelectFirst(SECTOR_ELEMENT_RUNWAY); e.IsValid();
+         e = SectorFileElementSelectNext(e, SECTOR_ELEMENT_RUNWAY)) {
+        for (int end = 0; end < 2; ++end) {
+            ActiveRunway r;
+            r.airport = text(e.GetAirportName());
+            r.runway = text(e.GetRunwayName(end));
+            r.departure = e.IsElementActive(true, end);
+            r.arrival = e.IsElementActive(false, end);
+            if (!r.runway.empty() && (r.departure || r.arrival)) a.runways.push_back(r);
+        }
+    }
+    server_.publish("airports", toLine(a), true);
+}
+
+void BridgePlugin::OnAirportRunwayActivityChanged() {
+    SITU_GUARD_BEGIN
+    if (listening_) publishAirports();
+    SITU_GUARD_END
 }
 
 void BridgePlugin::publishAsel() {
@@ -263,6 +295,22 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.trackingId = text(fp.GetTrackingControllerId());
     f.handoffTargetId = text(fp.GetHandoffTargetControllerId());
     f.nextController = text(fp.GetCoordinatedNextController());
+    f.sid = text(data.GetSidName());
+    f.star = text(data.GetStarName());
+    f.departureRunway = text(data.GetDepartureRwy());
+    f.arrivalRunway = text(data.GetArrivalRwy());
+    f.groundState = text(fp.GetGroundState());
+    f.cleared = fp.GetClearenceFlag();
+    f.assignedHeading = assigned.GetAssignedHeading();
+    f.directTo = text(assigned.GetDirectToPointName());
+    f.entry.point = text(fp.GetEntryCoordinationPointName());
+    f.entry.altitudeFt = fp.GetEntryCoordinationAltitude();
+    f.entry.pointState = fp.GetEntryCoordinationPointState();
+    f.entry.altitudeState = fp.GetEntryCoordinationAltitudeState();
+    f.exit.point = text(fp.GetExitCoordinationPointName());
+    f.exit.altitudeFt = fp.GetExitCoordinationAltitude();
+    f.exit.pointState = fp.GetExitCoordinationNameState();
+    f.exit.altitudeState = fp.GetExitCoordinationAltitudeState();
     f.sectorEntryMinutes = fp.GetSectorEntryMinutes();
     f.sectorExitMinutes = fp.GetSectorExitMinutes();
     f.distanceToDestinationNm = fp.GetDistanceToDestination();
@@ -359,11 +407,13 @@ void BridgePlugin::OnControllerDisconnect(CController controller) {
     SITU_GUARD_END
 }
 
-void BridgePlugin::OnTimer(int) {
+void BridgePlugin::OnTimer(int counter) {
     SITU_GUARD_BEGIN
     if (!listening_) return;
     runCommands();
     sweep();
+    // Activity changes come with a callback; this only catches a missed one.
+    if (counter % 10 == 0) publishAirports();
     SITU_GUARD_END
 }
 
