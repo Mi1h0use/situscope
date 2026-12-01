@@ -3,6 +3,7 @@
 // No console window behind the GUI on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod fp_dialog;
 mod list_popups;
 mod source;
 
@@ -228,6 +229,15 @@ struct App {
     popup: Option<(es_popup::Popup, PopupAction)>,
     /// Where the last frame drew the popup.
     popup_parts: Vec<([i32; 4], PopupPart)>,
+    /// The inline scratch pad editor: aircraft and the cell it covers, in
+    /// physical pixels.
+    edit: Option<(String, [i32; 4])>,
+    /// The editor changed and the window must follow.
+    edit_dirty: bool,
+    /// A flight plan dialog to open, by callsign.
+    open_fp: Option<String>,
+    /// The open flight plan dialog.
+    fp: Option<FpDialog>,
     menu_layout: MenuLayout,
     /// Preferred SFI letters (`prefSFI` in the display file).
     pref_sfi: String,
@@ -487,8 +497,13 @@ impl App {
                 } else {
                     (column.right_function, &column.right_plugin)
                 };
+                let cell = self
+                    .list_parts
+                    .iter()
+                    .find(|(_, i, p)| *i == index && *p == part)
+                    .map_or([at.0, at.1, at.0 + 60, at.1 + 13], |(rect, _, _)| *rect);
                 if plugin.is_empty() {
-                    self.list_function(function, &callsign, at);
+                    self.list_function(function, &callsign, at, cell);
                 }
             }
             // The setup dialog is not built yet.
@@ -498,18 +513,61 @@ impl App {
 
     /// Runs one of EuroScope's tag functions from a list cell. Functions
     /// not built yet do nothing beyond selecting the aircraft.
-    fn list_function(&mut self, function: u32, callsign: &str, at: (i32, i32)) {
+    fn list_function(&mut self, function: u32, callsign: &str, at: (i32, i32), cell: [i32; 4]) {
         let Some(track) = self.store.track(callsign) else {
             return;
         };
         let tracked_by_me =
             Aircraft::new(track, &self.store, &self.situ).is_some_and(|a| a.tracked_by_me);
+        let tracked_by_other = !tracked_by_me
+            && track
+                .flight_plan
+                .as_ref()
+                .is_some_and(|p| !p.tracking_controller.is_empty());
+        // EuroScope offers these only when nobody else tracks the aircraft.
+        if tracked_by_other && matches!(function, 11 | 29 | 32) {
+            return;
+        }
+        let cleared = track.flight_plan.as_ref().is_some_and(|p| p.cleared);
         self.popup = match function {
+            7 => {
+                self.open_fp = Some(callsign.to_owned());
+                None
+            }
             8 => list_popups::handoff(track, &self.store, tracked_by_me, at),
             11 => list_popups::temp_altitude(track, at),
+            27 => {
+                let callsign = callsign.to_owned();
+                self.command(|id| {
+                    ClientMessage::SetCleared(situ_proto::SetCleared {
+                        id,
+                        callsign,
+                        cleared: !cleared,
+                    })
+                });
+                None
+            }
+            28 => list_popups::ground_status(track, at),
+            29 => {
+                self.edit = Some((callsign.to_owned(), cell));
+                self.edit_dirty = true;
+                None
+            }
             32 => Some(list_popups::comm_type(callsign, at)),
             _ => None,
         };
+    }
+
+    /// Ends inline editing; `Some` sends the text as the scratch pad.
+    fn finish_edit(&mut self, text: Option<String>) {
+        if let (Some((callsign, _)), Some(text)) = (self.edit.take(), text) {
+            // CZUL capitalises scratch pads (`SET_CapitalizeFPAndScratch`).
+            let text = text.trim().to_uppercase();
+            self.command(|id| {
+                ClientMessage::SetScratchpad(situ_proto::SetScratchpad { id, callsign, text })
+            });
+        }
+        self.edit_dirty = true;
     }
 
     /// A click while a list popup is open. Returns true if the popup took
@@ -607,6 +665,16 @@ impl App {
                         id,
                         callsign,
                         altitude_ft,
+                    })
+                })
+            }
+            Choice::GroundState(state) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetGroundState(situ_proto::SetGroundState {
+                        id,
+                        callsign,
+                        state: state.to_owned(),
                     })
                 })
             }
@@ -1241,6 +1309,10 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         menu: None,
         popup: None,
         popup_parts: Vec::new(),
+        edit: None,
+        edit_dirty: false,
+        open_fp: None,
+        fp: None,
         menu_layout: MenuLayout::default(),
         pref_sfi: "ABCDEFGHIJ".into(),
         clock_second: 0,
@@ -1352,6 +1424,14 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     ui.on_exit(|| {
         let _ = slint::quit_event_loop();
     });
+    ui.on_edit_accepted({
+        let app = app.clone();
+        move |text| app.borrow_mut().finish_edit(Some(text.to_string()))
+    });
+    ui.on_edit_cancelled({
+        let app = app.clone();
+        move || app.borrow_mut().finish_edit(None)
+    });
 
     // Slint reports logical pixels; the scope works in physical ones.
     let scale = {
@@ -1375,6 +1455,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     app.hover(r.0 as i32, r.1 as i32);
                 }
                 return;
+            }
+            if kind == 0 && app.edit.is_some() {
+                app.finish_edit(None);
             }
             if kind == 0 {
                 // Middle button on an alpha tag item starts a tag drag.
@@ -1492,6 +1575,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
 
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(33), {
+        let app_rc = app.clone();
         let app = app.clone();
         let weak = ui.as_weak();
         let screenshot = options.screenshot;
@@ -1527,6 +1611,17 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             }
             app.fit_pending_area();
 
+            if app.edit_dirty {
+                app.edit_dirty = false;
+                sync_editor(&ui, &app, s);
+            }
+            app.refresh_fp_dialog();
+            if let Some(callsign) = app.open_fp.take() {
+                drop(app);
+                open_fp_dialog(&app_rc, callsign);
+                app = app_rc.borrow_mut();
+            }
+
             if app.dirty {
                 app.dirty = false;
                 if let Some(image) = app.render() {
@@ -1551,6 +1646,245 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     });
 
     ui.run()
+}
+
+/// Shows, moves or hides the inline editor to match the app.
+fn sync_editor(ui: &MainWindow, app: &App, s: f32) {
+    let Some((callsign, [l, t, r, b])) = &app.edit else {
+        ui.set_edit_visible(false);
+        return;
+    };
+    let text = app
+        .store
+        .track(callsign)
+        .and_then(|t| t.flight_plan.as_ref())
+        .map(|p| p.scratchpad.clone())
+        .unwrap_or_default();
+    let px = |v: i32| v as f32 / s;
+    ui.set_edit_x(px(*l));
+    ui.set_edit_y(px(*t));
+    ui.set_edit_width(px(r - l).max(40.0));
+    ui.set_edit_height(px(b - t));
+    ui.set_edit_font_size(11.0);
+    ui.set_edit_text(text.into());
+    ui.set_edit_visible(true);
+    ui.invoke_focus_edit();
+}
+
+/// The open flight plan dialog.
+struct FpDialog {
+    callsign: String,
+    window: FlightPlanDialog,
+    /// The flight plan the dialog last showed.
+    plan: situ_proto::FlightPlan,
+}
+
+impl App {
+    fn transition_ft(&self) -> i32 {
+        match self.store.transition_altitude_ft() {
+            0 => 18000,
+            t => t,
+        }
+    }
+
+    fn fp_read_only(&self, callsign: &str) -> bool {
+        let tracked_by_other = self.store.track(callsign).is_some_and(|t| {
+            t.flight_plan
+                .as_ref()
+                .is_some_and(|p| !p.tracking_controller.is_empty())
+                && !Aircraft::new(t, &self.store, &self.situ).is_some_and(|a| a.tracked_by_me)
+        });
+        tracked_by_other || !self.store.accepts_commands()
+    }
+
+    /// Follows flight plan updates in the open dialog.
+    fn refresh_fp_dialog(&mut self) {
+        let Some(dialog) = &self.fp else {
+            return;
+        };
+        let Some(plan) = self
+            .store
+            .track(&dialog.callsign)
+            .and_then(|t| t.flight_plan.clone())
+        else {
+            return;
+        };
+        let read_only = self.fp_read_only(&dialog.callsign);
+        let transition = self.transition_ft();
+        let Some(dialog) = self.fp.as_mut() else {
+            return;
+        };
+        dialog.window.set_read_only(read_only);
+        if plan == dialog.plan {
+            return;
+        }
+        let w = &dialog.window;
+        let new = fp_dialog::fields(&plan, transition);
+        let merged = fp_dialog::merge(&w.get_original(), &w.get_fields(), &new);
+        w.set_original(new);
+        w.set_fields(merged);
+        w.set_route_rows(route_model(&plan));
+        dialog.plan = plan;
+    }
+
+    /// Acts on a dialog button.
+    fn fp_button(&mut self, button: FpButton) {
+        let Some(dialog) = &self.fp else {
+            return;
+        };
+        let (w, callsign) = (dialog.window.clone_strong(), dialog.callsign.clone());
+        let (original, mut fields) = (w.get_original(), w.get_fields());
+        match button {
+            FpButton::Ok => {
+                self.next_command_id += 1;
+                let id = self.next_command_id;
+                match fp_dialog::amendment(id, &callsign, &original, &fields) {
+                    Ok(a) => {
+                        if self.store.accepts_commands() {
+                            self.source
+                                .send(ClientMessage::AmendFlightPlan(Box::new(a)));
+                        }
+                        self.close_fp();
+                    }
+                    Err(e) => self.say(&format!("{callsign}: invalid {e}")),
+                }
+            }
+            FpButton::Cancel => self.close_fp(),
+            FpButton::Squawk => {
+                let squawk = fields.squawk.trim().to_owned();
+                if squawk.is_empty() {
+                    self.say(&format!("{callsign}: enter a squawk"));
+                    return;
+                }
+                let cs = callsign.clone();
+                self.command(|id| {
+                    ClientMessage::SetSquawk(situ_proto::SetSquawk {
+                        id,
+                        callsign: cs,
+                        squawk,
+                    })
+                });
+                let mut o = original;
+                o.squawk = fields.squawk.clone();
+                w.set_original(o);
+            }
+            FpButton::TempAlt => {
+                let altitude_ft = if fields.temp_alt.trim().is_empty() {
+                    Some(0)
+                } else {
+                    fp_dialog::parse_altitude(&fields.temp_alt)
+                };
+                let Some(altitude_ft) = altitude_ft else {
+                    self.say(&format!("{callsign}: invalid temp alt {}", fields.temp_alt));
+                    return;
+                };
+                let cs = callsign.clone();
+                self.command(|id| {
+                    ClientMessage::SetClearedAltitude(situ_proto::SetClearedAltitude {
+                        id,
+                        callsign: cs,
+                        altitude_ft,
+                    })
+                });
+                let mut o = original;
+                o.temp_alt = fields.temp_alt.clone();
+                w.set_original(o);
+            }
+            FpButton::Rfl => {
+                let Some(altitude_ft) = fp_dialog::parse_altitude(&fields.rfl) else {
+                    self.say(&format!("{callsign}: invalid RFL {}", fields.rfl));
+                    return;
+                };
+                let cs = callsign.clone();
+                self.command(|id| {
+                    ClientMessage::SetFinalAltitude(situ_proto::SetClearedAltitude {
+                        id,
+                        callsign: cs,
+                        altitude_ft,
+                    })
+                });
+                fields.rfl = Default::default();
+                w.set_fields(fields);
+            }
+        }
+    }
+
+    fn close_fp(&mut self) {
+        if let Some(dialog) = self.fp.take() {
+            let _ = dialog.window.hide();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FpButton {
+    Ok,
+    Cancel,
+    Squawk,
+    TempAlt,
+    Rfl,
+}
+
+/// The route list rows of a flight plan.
+fn route_model(
+    plan: &situ_proto::FlightPlan,
+) -> slint::ModelRc<slint::ModelRc<slint::StandardListViewItem>> {
+    let rows: Vec<slint::ModelRc<slint::StandardListViewItem>> =
+        fp_dialog::route_rows(&plan.route_points)
+            .into_iter()
+            .map(|row| {
+                let cells: Vec<slint::StandardListViewItem> =
+                    row.iter().map(|c| c.as_str().into()).collect();
+                slint::ModelRc::new(slint::VecModel::from(cells))
+            })
+            .collect();
+    slint::ModelRc::new(slint::VecModel::from(rows))
+}
+
+/// Opens EuroScope's flight plan dialog for an aircraft, replacing any open
+/// one.
+fn open_fp_dialog(app: &Rc<RefCell<App>>, callsign: String) {
+    let Some(plan) = app
+        .borrow()
+        .store
+        .track(&callsign)
+        .and_then(|t| t.flight_plan.clone())
+    else {
+        return;
+    };
+    let Ok(window) = FlightPlanDialog::new() else {
+        return;
+    };
+    let fields = fp_dialog::fields(&plan, app.borrow().transition_ft());
+    window.set_callsign(callsign.as_str().into());
+    window.set_original(fields.clone());
+    window.set_fields(fields);
+    window.set_route_rows(route_model(&plan));
+    window.set_read_only(app.borrow().fp_read_only(&callsign));
+    let button = |b: FpButton| {
+        let app = app.clone();
+        move || app.borrow_mut().fp_button(b)
+    };
+    window.on_ok(button(FpButton::Ok));
+    window.on_cancel(button(FpButton::Cancel));
+    window.on_set_squawk(button(FpButton::Squawk));
+    window.on_set_temp_alt(button(FpButton::TempAlt));
+    window.on_set_rfl(button(FpButton::Rfl));
+    window.window().on_close_requested({
+        let app = app.clone();
+        move || {
+            app.borrow_mut().fp = None;
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    let _ = window.show();
+    let mut app = app.borrow_mut();
+    app.close_fp();
+    app.fp = Some(FpDialog {
+        callsign,
+        window,
+        plan,
+    });
 }
 
 /// Reports every file under `dir`, `depth` folders deep, with its

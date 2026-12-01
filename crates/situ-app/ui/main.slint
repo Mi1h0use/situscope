@@ -1,3 +1,5 @@
+export { FlightPlanDialog, FpFields } from "fp_dialog.slint";
+
 export struct ListEntry {
     name: string,
     visible: bool,
@@ -33,6 +35,23 @@ export component MainWindow inherits Window {
     callback use-demo();
     callback toggle-list(index: int);
     callback exit();
+
+    // EuroScope's inline edit box over a list cell (the scratch pad), in
+    // logical pixels.
+    in property <bool> edit-visible;
+    in property <length> edit-x;
+    in property <length> edit-y;
+    in property <length> edit-width;
+    in property <length> edit-height;
+    in property <string> edit-font: "EuroScope";
+    in property <length> edit-font-size: 11px;
+    in-out property <string> edit-text;
+    callback edit-accepted(text: string);
+    callback edit-cancelled();
+    public function focus-edit() {
+        edit-input.focus();
+        edit-input.select-all();
+    }
 
     MenuBar {
         Menu {
@@ -106,6 +125,38 @@ export component MainWindow inherits Window {
         scroll-event(event) => {
             root.zoomed(self.mouse-x, self.mouse-y, event.delta-y / 1px);
             return accept;
+        }
+
+        Rectangle {
+            visible: root.edit-visible;
+            x: root.edit-x;
+            y: root.edit-y;
+            width: root.edit-width;
+            height: root.edit-height;
+            background: #000000;
+            border-width: 1px;
+            border-color: #ffffff;
+            edit-input := TextInput {
+                x: 2px;
+                width: parent.width - 4px;
+                height: parent.height;
+                vertical-alignment: center;
+                single-line: true;
+                color: #ffffff;
+                selection-background-color: #3c3c3c;
+                font-family: root.edit-font;
+                font-size: root.edit-font-size;
+                text <=> root.edit-text;
+                enabled: root.edit-visible;
+                accepted => { root.edit-accepted(self.text); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.edit-cancelled();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
         }
     }
 }

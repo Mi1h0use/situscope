@@ -31,6 +31,8 @@ pub enum Choice {
     Uncorrelate,
     ClearedAltitude(i32),
     Comm(char),
+    /// One of [`situ_proto::GROUND_STATES`].
+    GroundState(&'static str),
 }
 
 /// The List Size popup, in EuroScope's order.
@@ -187,9 +189,28 @@ pub fn temp_altitude(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupActio
     ))
 }
 
+/// EuroScope's ground states, opened on the current one.
+pub fn ground_status(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupAction)> {
+    let plan = track.flight_plan.as_ref()?;
+    let states = situ_proto::GROUND_STATES;
+    let entries = states.iter().map(|s| Entry::new(*s)).collect();
+    let mut popup = Popup::new(&track.callsign, entries, at);
+    let current = if plan.ground_state.is_empty() {
+        "NSTS"
+    } else {
+        plan.ground_state.as_str()
+    };
+    popup.hover = states.iter().position(|s| *s == current);
+    let choices = states.into_iter().map(Choice::GroundState).collect();
+    Some((
+        popup,
+        PopupAction::Aircraft(track.callsign.clone(), choices),
+    ))
+}
+
 /// Voice, receive only or text only.
 pub fn comm_type(callsign: &str, at: (i32, i32)) -> (Popup, PopupAction) {
-    let options = [('V', "Voice"), ('R', "Receive only"), ('T', "Text only")];
+    let options = [('v', "Voice"), ('r', "Receive only"), ('t', "Text only")];
     let entries = options.iter().map(|(_, l)| Entry::new(*l)).collect();
     let choices = options.iter().map(|(c, _)| Choice::Comm(*c)).collect();
     (
