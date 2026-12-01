@@ -9,6 +9,7 @@ situ-core.workspace = true
 situ-proto.workspace = true
 tiny-skia = "0.12"
 fontdue = "0.9"
+swash = "0.2.10"
 
 [dev-dependencies]
 situ-sim.workspace = true

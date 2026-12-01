@@ -15,11 +15,13 @@ struct Glyph {
     /// Offset of the bitmap's top edge below the baseline (negative is above).
     top: i32,
     advance: f32,
-    coverage: Vec<u8>,
+    /// Coverage per pixel and colour channel (ClearType-style subpixel).
+    coverage: Vec<[u8; 3]>,
 }
 
 pub struct Rasterizer {
     glyphs: HashMap<(Face, char, u32), Glyph>,
+    scale: swash::scale::ScaleContext,
 }
 
 impl Default for Rasterizer {
@@ -32,6 +34,7 @@ impl Rasterizer {
     pub fn new() -> Self {
         Self {
             glyphs: HashMap::new(),
+            scale: swash::scale::ScaleContext::new(),
         }
     }
 
@@ -200,20 +203,10 @@ impl Rasterizer {
     }
 
     fn glyph(&mut self, face: Face, c: char, size: f32) -> &Glyph {
+        let scale = &mut self.scale;
         self.glyphs
             .entry((face, c, size.to_bits()))
-            .or_insert_with(|| {
-                let f = fonts();
-                let (m, coverage) = f.font(face).rasterize(c, f.em(face, size));
-                Glyph {
-                    width: m.width,
-                    height: m.height,
-                    left: m.xmin,
-                    top: -(m.ymin + m.height as i32),
-                    advance: f.advance(face, size, c),
-                    coverage,
-                }
-            })
+            .or_insert_with(|| render_glyph(scale, face, c, size))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -254,14 +247,15 @@ impl Rasterizer {
                 let gx = gx + pass;
                 for row in 0.max(-gy)..gh.min(ph - gy) {
                     for col in 0.max(-gx)..gw.min(pw - gx) {
-                        let a = coverage[(row * gw + col) as usize] as u32;
-                        if a == 0 {
+                        let cov = coverage[(row * gw + col) as usize];
+                        if cov == [0, 0, 0] {
                             continue;
                         }
                         let i = (((gy + row) * pw + gx + col) * 4) as usize;
                         // The scope background is opaque, so plain src-over
-                        // on RGB is exact and alpha stays 255.
+                        // per channel is exact and alpha stays 255.
                         for k in 0..3 {
+                            let a = cov[k] as u32;
                             let dst = pixels[i + k] as u32;
                             pixels[i + k] =
                                 ((color[k] as u32 * a + dst * (255 - a) + 127) / 255) as u8;
@@ -270,6 +264,51 @@ impl Rasterizer {
                 }
             }
         }
+    }
+}
+
+/// Renders one glyph hinted, with subpixel coverage as ClearType does.
+fn render_glyph(scale: &mut swash::scale::ScaleContext, face: Face, c: char, size: f32) -> Glyph {
+    use swash::scale::{Render, Source};
+    use swash::zeno::Format;
+    let f = fonts();
+    let advance = f.advance(face, size, c);
+    let empty = Glyph {
+        width: 0,
+        height: 0,
+        left: 0,
+        top: 0,
+        advance,
+        coverage: Vec::new(),
+    };
+    let Some(font) = swash::FontRef::from_index(f.loaded(face).data, 0) else {
+        return empty;
+    };
+    let id = font.charmap().map(c);
+    let mut scaler = scale
+        .builder(font)
+        .size(f.em(face, size))
+        .hint(true)
+        .build();
+    let Some(image) = Render::new(&[Source::Outline])
+        .format(Format::Subpixel)
+        .render(&mut scaler, id)
+    else {
+        return empty;
+    };
+    let p = image.placement;
+    let coverage = image
+        .data
+        .chunks_exact(4)
+        .map(|px| [px[0], px[1], px[2]])
+        .collect();
+    Glyph {
+        width: p.width as usize,
+        height: p.height as usize,
+        left: p.left,
+        top: -p.top,
+        advance,
+        coverage,
     }
 }
 

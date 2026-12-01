@@ -28,10 +28,17 @@ pub enum Face {
     SegoeBold,
 }
 
+/// A font's parsed metrics and its file contents, for the hinting
+/// rasteriser.
+pub struct LoadedFont {
+    pub metrics: fontdue::Font,
+    pub data: &'static [u8],
+}
+
 pub struct Fonts {
-    euroscope: fontdue::Font,
-    segoe: fontdue::Font,
-    segoe_bold: fontdue::Font,
+    euroscope: LoadedFont,
+    segoe: LoadedFont,
+    segoe_bold: LoadedFont,
 }
 
 /// The process-wide fonts.
@@ -43,6 +50,8 @@ pub fn fonts() -> &'static Fonts {
 impl Fonts {
     fn load() -> Self {
         let fallback = || parse(FALLBACK).expect("bundled font is valid");
+        // Loaded once for the whole run, so leaking is fine.
+        let parse = |bytes: Vec<u8>| parse(Box::leak(bytes.into_boxed_slice()));
         // Tests that compare pixels must not depend on what is installed.
         let system = std::env::var_os("SITUSCOPE_BUNDLED_FONTS").is_none();
         let find = |names: &[&str]| {
@@ -52,7 +61,7 @@ impl Fonts {
             names
                 .iter()
                 .flat_map(|name| font_dirs().into_iter().map(move |d| d.join(name)))
-                .find_map(|path| parse(&std::fs::read(path).ok()?))
+                .find_map(|path| parse(std::fs::read(path).ok()?))
         };
         Self {
             euroscope: find(&["EuroScope.ttf", "euroscope.ttf"]).unwrap_or_else(fallback),
@@ -61,12 +70,16 @@ impl Fonts {
         }
     }
 
-    pub fn font(&self, face: Face) -> &fontdue::Font {
+    pub fn loaded(&self, face: Face) -> &LoadedFont {
         match face {
             Face::EuroScope | Face::EuroScopeBold => &self.euroscope,
             Face::Segoe => &self.segoe,
             Face::SegoeBold => &self.segoe_bold,
         }
+    }
+
+    pub fn font(&self, face: Face) -> &fontdue::Font {
+        &self.loaded(face).metrics
     }
 
     /// The em size in pixels that gives a GDI cell of `cell` pixels. GDI
@@ -113,8 +126,12 @@ impl Fonts {
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<fontdue::Font> {
-    fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()
+fn parse(bytes: &'static [u8]) -> Option<LoadedFont> {
+    let metrics = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
+    Some(LoadedFont {
+        metrics,
+        data: bytes,
+    })
 }
 
 /// Where installed fonts live on each platform.

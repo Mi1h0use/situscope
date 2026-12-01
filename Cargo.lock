@@ -3962,6 +3962,7 @@ dependencies = [
  "situ-core",
  "situ-proto",
  "situ-sim",
+ "swash",
  "tiny-skia 0.12.0",
 ]
 
