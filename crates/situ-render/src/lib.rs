@@ -10,6 +10,7 @@ pub mod lists;
 pub mod raster;
 pub mod scope;
 pub mod situ;
+pub mod situ_menu;
 
 pub use display_list::{Color, DisplayList, Item};
 pub use raster::Rasterizer;

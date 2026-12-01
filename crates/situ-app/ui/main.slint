@@ -22,7 +22,7 @@ export component MainWindow inherits Window {
     in property <[ListEntry]> list-entries;
     in property <string> bridge-label: "Bridge";
 
-    // kind: 0 press, 1 release. button: 0 left, 1 right, 2 middle, 3 other.
+    // kind: 0 press, 1 release, 2 move. button: 0 left, 1 right, 2 middle, 3 other.
     callback pointer(kind: int, button: int, x: length, y: length);
     callback moved(x: length, y: length);
     callback zoomed(x: length, y: length, delta: float);
@@ -95,6 +95,9 @@ export component MainWindow inherits Window {
                         : event.button == PointerEventButton.middle ? 2 : 3,
                     self.mouse-x,
                     self.mouse-y);
+            }
+            if (event.kind == PointerEventKind.move) {
+                root.pointer(2, 3, self.mouse-x, self.mouse-y);
             }
         }
         moved => {

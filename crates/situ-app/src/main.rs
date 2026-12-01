@@ -24,6 +24,7 @@ use situ_proto::{
 use situ_render::chrome::{self, Handler};
 use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView};
 use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
+use situ_render::situ_menu::{self, MenuAction, MenuHit, MenuLayout, OpenMenu};
 use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
@@ -213,6 +214,11 @@ struct App {
     sel_under_sil: bool,
     /// Where the last frame drew the lists: list index and part.
     list_parts: Vec<([i32; 4], usize, ListPart)>,
+    /// VATCANSitu's aircraft menu, when open.
+    menu: Option<OpenMenu>,
+    menu_layout: MenuLayout,
+    /// Preferred SFI letters (`prefSFI` in the display file).
+    pref_sfi: String,
     /// The second the title bar clock last showed.
     clock_second: u64,
     connected: bool,
@@ -256,6 +262,10 @@ impl App {
         self.situ.filter_low = level("altFilterLow").unwrap_or(0);
         self.situ.filter_high = level("altFilterHigh").unwrap_or(0);
         self.menu_bar = plugin("DisplayTypeName").is_none_or(|t| t != "VFR");
+        self.pref_sfi = plugin("prefSFI")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ABCDEFGHIJ".into());
         self.view
             .set_rotation_deg(asr.as_ref().map_or(0.0, |a| a.rotation_deg));
         let area = asr.as_ref().and_then(|a| a.window_area);
@@ -556,6 +566,137 @@ impl App {
         }
     }
 
+    /// The open menu's primary and secondary entries.
+    fn menu_entries(&self) -> Option<(Vec<situ_menu::Entry>, Vec<situ_menu::Entry>)> {
+        let menu = self.menu.as_ref()?;
+        let track = self.store.track(&menu.callsign)?;
+        let ac = Aircraft::new(track, &self.store, &self.situ)?;
+        let primary = situ_menu::entries(&ac, &self.store);
+        let letters = if menu.sfi_expanded {
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        } else {
+            &self.pref_sfi
+        };
+        let secondary = menu
+            .sub
+            .map(|(sub, _)| situ_menu::submenu_entries(sub, &self.store, letters))
+            .unwrap_or_default();
+        Some((primary, secondary))
+    }
+
+    /// The pointer moved over the radar area: hover highlight, and open the
+    /// secondary menu of a row that has one.
+    fn hover(&mut self, x: i32, y: i32) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        menu.hover = Some((x, y));
+        if let Some(MenuHit::Primary(row)) = self.menu_layout.hit(x, y) {
+            let entries = self.menu_entries().map(|e| e.0).unwrap_or_default();
+            let sub = entries.get(row).and_then(|e| e.submenu).map(|s| (s, row));
+            if let Some(menu) = self.menu.as_mut() {
+                if menu.sub.map(|s| s.0) != sub.map(|s| s.0) {
+                    menu.sfi_expanded = false;
+                }
+                menu.sub = sub;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A click while the menu is open. Returns true if the menu took it.
+    fn menu_click(&mut self, button: i32, x: i32, y: i32) -> bool {
+        let Some(menu) = self.menu.clone() else {
+            return false;
+        };
+        let hit = self.menu_layout.hit(x, y);
+        let entry = match (&hit, self.menu_entries()) {
+            (Some(MenuHit::Primary(i)), Some((p, _))) => p.get(*i).cloned(),
+            (Some(MenuHit::Secondary(i)), Some((_, s))) => s.get(*i).cloned(),
+            _ => None,
+        };
+        self.dirty = true;
+        let Some(entry) = entry.filter(|_| button == 0) else {
+            // Any other click closes the menu.
+            self.menu = None;
+            return true;
+        };
+        if entry.submenu.is_some() {
+            if let (Some(MenuHit::Primary(row)), Some(m)) = (hit, self.menu.as_mut()) {
+                m.sub = entry.submenu.map(|s| (s, row));
+            }
+            return true;
+        }
+        let Some(action) = entry.action else {
+            return true;
+        };
+        let cs = menu.callsign.clone();
+        match action {
+            MenuAction::SfiExpand => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.sfi_expanded = true;
+                }
+                return true;
+            }
+            MenuAction::Assume => {
+                self.command(|id| ClientMessage::Track(AircraftCommand { id, callsign: cs }))
+            }
+            MenuAction::Release => {
+                self.command(|id| ClientMessage::Release(AircraftCommand { id, callsign: cs }))
+            }
+            MenuAction::Decorrelate => {
+                self.command(|id| ClientMessage::Uncorrelate(AircraftCommand { id, callsign: cs }))
+            }
+            MenuAction::Handoff(to) => self.handoff(cs, to),
+            MenuAction::HandoffTo(position) => {
+                let to = self
+                    .store
+                    .controllers()
+                    .find(|c| c.position_id == position)
+                    .map(|c| c.callsign.clone());
+                if let Some(to) = to {
+                    self.handoff(cs, to);
+                }
+            }
+            MenuAction::Sfi(choice) => {
+                let current = self
+                    .store
+                    .track(&cs)
+                    .and_then(|t| t.flight_plan.as_ref())
+                    .map(|p| p.scratchpad.clone())
+                    .unwrap_or_default();
+                let text = situ_menu::modify_sfi(&current, &choice);
+                self.command(|id| {
+                    ClientMessage::SetScratchpad(situ_proto::SetScratchpad {
+                        id,
+                        callsign: cs,
+                        text,
+                    })
+                });
+            }
+            MenuAction::CommType(c) => self.command(|id| {
+                ClientMessage::SetCommType(situ_proto::SetCommType {
+                    id,
+                    callsign: cs,
+                    comm: c.to_string(),
+                })
+            }),
+        }
+        self.menu = None;
+        true
+    }
+
+    fn handoff(&mut self, callsign: String, to: String) {
+        self.command(|id| {
+            ClientMessage::Handoff(Handoff {
+                id,
+                callsign,
+                action: HandoffAction::Initiate,
+                to,
+            })
+        });
+    }
+
     /// A click (press and release without moving) at a physical pixel.
     fn click(&mut self, button: i32, x: f64, y: f64) {
         let (xi, yi) = (x as i32, y as i32);
@@ -567,9 +708,24 @@ impl App {
             }
             return;
         }
+        if self.menu_click(button, xi, yi) {
+            return;
+        }
         let Some(hit) = self.layout.hit(xi, yi).cloned() else {
             return;
         };
+        if button == 1 && hit.part == Part::Callsign {
+            self.select(&hit.callsign);
+            self.menu = Some(OpenMenu {
+                callsign: hit.callsign.clone(),
+                at: (xi, yi),
+                sub: None,
+                sfi_expanded: false,
+                hover: None,
+            });
+            self.dirty = true;
+            return;
+        }
         let cs = hit.callsign;
         let tracked_by_me = self
             .store
@@ -699,6 +855,21 @@ impl App {
                 &info,
                 &mut self.layout,
             );
+        }
+        // VATCANSitu's aircraft menu, over everything on the radar.
+        if let (Some(menu), Some((primary, secondary))) = (self.menu.clone(), self.menu_entries()) {
+            let bounds = (w as i32, self.view.height as i32);
+            self.menu_layout = situ_menu::draw(
+                &mut list,
+                &menu,
+                &primary,
+                &secondary,
+                bounds,
+                self.style.scale,
+            );
+        } else {
+            self.menu = None;
+            self.menu_layout = MenuLayout::default();
         }
         // The radar area above the chat area.
         let chat_background = self
@@ -867,6 +1038,9 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         fp_filters,
         sel_under_sil,
         list_parts: Vec::new(),
+        menu: None,
+        menu_layout: MenuLayout::default(),
+        pref_sfi: "ABCDEFGHIJ".into(),
         clock_second: 0,
         connected: false,
         auto_center: fixed_center.is_none(),
@@ -993,6 +1167,12 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let s = scale();
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
+            if kind == 2 {
+                if let Some(r) = app.to_radar(at) {
+                    app.hover(r.0 as i32, r.1 as i32);
+                }
+                return;
+            }
             if kind == 0 {
                 // Middle button on an alpha tag item starts a tag drag.
                 let radar = app.to_radar(at);
