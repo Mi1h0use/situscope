@@ -1,22 +1,83 @@
+export struct ListEntry {
+    name: string,
+    visible: bool,
+}
+
 export component MainWindow inherits Window {
-    // EuroScope draws its own title bar; so does the application.
-    title: "Situscope";
-    no-frame: true;
+    // Callsign, frequency, display, selected aircraft and UTC time.
+    in property <string> title-text: "Situscope";
+    title: root.title-text;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 480px;
     min-height: 320px;
     background: #000000;
 
-    // The whole window, rendered by the application at physical resolution.
+    // The radar area and chat, rendered by the application.
     in property <image> scope;
     out property <length> scope-width: area.width;
     out property <length> scope-height: area.height;
+
+    in property <[string]> display-names;
+    in property <[ListEntry]> list-entries;
+    in property <string> bridge-label: "Bridge";
 
     // kind: 0 press, 1 release. button: 0 left, 1 right, 2 middle, 3 other.
     callback pointer(kind: int, button: int, x: length, y: length);
     callback moved(x: length, y: length);
     callback zoomed(x: length, y: length, delta: float);
+    callback open-display-file();
+    callback open-display(index: int);
+    callback whole-sector();
+    callback use-bridge();
+    callback use-demo();
+    callback toggle-list(index: int);
+    callback exit();
+
+    MenuBar {
+        Menu {
+            title: "Display";
+            MenuItem {
+                title: "Open display file...";
+                activated => { root.open-display-file(); }
+            }
+            MenuSeparator { }
+            for name[i] in root.display-names: MenuItem {
+                title: name;
+                activated => { root.open-display(i); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Whole sector file";
+                activated => { root.whole-sector(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Exit";
+                activated => { root.exit(); }
+            }
+        }
+        Menu {
+            title: "Connection";
+            MenuItem {
+                title: root.bridge-label;
+                activated => { root.use-bridge(); }
+            }
+            MenuItem {
+                title: "Demo traffic";
+                activated => { root.use-demo(); }
+            }
+        }
+        Menu {
+            title: "Lists";
+            for entry[i] in root.list-entries: MenuItem {
+                title: entry.name;
+                checkable: true;
+                checked: entry.visible;
+                activated => { root.toggle-list(i); }
+            }
+        }
+    }
 
     area := TouchArea {
         Image {

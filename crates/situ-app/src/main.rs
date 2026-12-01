@@ -21,11 +21,13 @@ use situ_proto::{
     AircraftCommand, ClientMessage, FlightPlanState, Handoff, HandoffAction, ServerMessage,
     DEFAULT_PORT,
 };
-use situ_render::chrome::{self, Handler, TitleButton, TitleInfo};
+use situ_render::chrome::{self, Handler};
 use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView};
 use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
 use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 use source::{Source, SourceEvent, SourceSpec};
 
@@ -60,9 +62,13 @@ const DEFAULT_PX_PER_NM: f64 = 4.0;
 const DEMO_COUNT: usize = 60;
 /// A press that moves less than this, in physical pixels, is a click.
 const CLICK_SLOP_PX: f64 = 4.0;
+/// Height of EuroScope's title bar, which its list positions include.
+const ES_TITLE_BAR: i32 = 24;
 
 struct Options {
     source: SourceSpec,
+    address: String,
+    token: String,
     sector: Option<PathBuf>,
     asr: Option<PathBuf>,
     asr_dir: Option<PathBuf>,
@@ -138,10 +144,15 @@ fn parse_args() -> Result<Option<Options>, String> {
         (Some(_), Some(_)) => return Err("--demo and --replay cannot be combined".into()),
         (Some(count), None) => SourceSpec::Demo { count },
         (None, Some(path)) => SourceSpec::Replay { path },
-        (None, None) => SourceSpec::Bridge { address, token },
+        (None, None) => SourceSpec::Bridge {
+            address: address.clone(),
+            token: token.clone(),
+        },
     };
     Ok(Some(Options {
         source,
+        address,
+        token,
         sector,
         asr,
         asr_dir,
@@ -161,8 +172,6 @@ struct Press {
     moved: bool,
     /// For a middle-button tag drag: the aircraft and its tag offset then.
     tag: Option<(String, (i32, i32))>,
-    /// For a title bar drag: where the window was when it started.
-    window_at: Option<(i32, i32)>,
     /// For a list drag: which list and where it was.
     list: Option<(usize, (i32, i32))>,
 }
@@ -193,7 +202,10 @@ struct App {
     display_name: String,
     /// Window size in physical pixels.
     window: (f64, f64),
-    title_buttons: Vec<([i32; 4], TitleButton)>,
+    /// Display files found next to the sector file, in menu order.
+    asr_files: Vec<PathBuf>,
+    /// The bridge to connect to from the Connection menu.
+    bridge: SourceSpec,
     /// EuroScope's flight plan lists, as configured.
     lists: Vec<(ListKind, ListConfig)>,
     fp_filters: FpFilters,
@@ -375,23 +387,36 @@ impl App {
         self.dirty = true;
     }
 
-    /// Height of the title bar in physical pixels.
-    fn title_height(&self) -> i32 {
-        (chrome::TITLE_HEIGHT as f32 * self.style.scale).round() as i32
+    /// Switches to another traffic source. Dropping the old one stops its
+    /// thread and discards whatever it still had queued.
+    fn switch_source(&mut self, spec: SourceSpec) {
+        self.source = source::spawn(spec);
+        self.store.clear();
+        self.connected = false;
+        self.last_status.clear();
+        self.dirty = true;
     }
 
     /// Converts window pixels to radar-area pixels, if inside the radar.
     fn to_radar(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
-        let y = y - self.title_height() as f64;
         (y >= 0.0 && y < self.view.height).then_some((x, y))
     }
 
-    fn title_button(&self, (x, y): (f64, f64)) -> Option<TitleButton> {
-        let (x, y) = (x as i32, y as i32);
-        self.title_buttons
-            .iter()
-            .find(|([l, t, r, b], _)| x >= *l && x < *r && y >= *t && y < *b)
-            .map(|(_, b)| *b)
+    /// Opens a display file, or the whole sector file with `None`.
+    fn open_display(&mut self, path: Option<&Path>) {
+        let asr = match path.map(Asr::load) {
+            Some(Ok(asr)) => Some(asr),
+            Some(Err(e)) => {
+                self.say(&format!("{}: {e}", path.unwrap().display()));
+                return;
+            }
+            None => None,
+        };
+        self.display_name = path
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().trim().to_owned())
+            .unwrap_or_default();
+        self.open_asr(asr);
     }
 
     /// The topmost list part at a window pixel.
@@ -454,7 +479,9 @@ impl App {
                 continue;
             }
             let rows = eslists::rows(*kind, config, &ctx);
-            let mut at = (config.x, config.y);
+            // Positions are EuroScope window coordinates, which count its
+            // 24 pixel title bar; Situscope has none.
+            let mut at = (config.x, config.y - ES_TITLE_BAR);
             // Docked SEL hangs under SIL, 6 pixels below it.
             if *kind == ListKind::SectorExit && self.sel_under_sil {
                 if let Some(corner) = sil_corner {
@@ -462,7 +489,7 @@ impl App {
                 }
             }
             if *kind == ListKind::SectorInbound {
-                let bottom = config.y + eslists::list_height(config, rows.len());
+                let bottom = config.y - ES_TITLE_BAR + eslists::list_height(config, rows.len());
                 sil_corner = Some((config.x, bottom + 6));
             }
             let view = ListView {
@@ -479,32 +506,32 @@ impl App {
         self.list_parts = parts;
     }
 
-    fn title_info(&self) -> TitleInfo {
-        let me = self.store.source().map(|s| s.callsign.clone());
-        let frequency = me
-            .as_ref()
-            .and_then(|cs| self.store.controllers().find(|c| &c.callsign == cs))
-            .map_or("199.998".to_owned(), |c| format!("{:.3}", c.frequency_mhz));
-        let level = |ft: i32| format!("{:03}", ft / 100);
-        let (below, above) = self
-            .asr
-            .as_ref()
-            .map_or((0, 0), |a| (a.below_ft, a.above_ft));
-        let (h, m, s) = utc_now();
-        TitleInfo {
-            // EuroScope's own network connection, which the bridge reveals
-            // through the callsign it is logged in as.
-            connected: self.connected && me.as_ref().is_some_and(|c| !c.is_empty()),
-            callsign: me
-                .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "[???]".into()),
-            frequency,
-            display: self.display_name.clone(),
-            asel: self.store.asel().unwrap_or("").to_owned(),
-            clock: format!("{h:02}:{m:02}:{s:02}"),
-            leader: self.asr.as_ref().map_or(0, |a| a.leader).to_string(),
-            altitude_filter: format!("{}-{}", level(below), level(above)),
+    /// The window title: what EuroScope's title bar shows.
+    fn window_title(&self) -> String {
+        let me = self
+            .store
+            .source()
+            .map(|s| s.callsign.clone())
+            .unwrap_or_default();
+        let mut parts = vec!["Situscope".to_owned()];
+        if !me.is_empty() {
+            let frequency = self
+                .store
+                .controllers()
+                .find(|c| c.callsign == me)
+                .map(|c| format!(" {:.3}", c.frequency_mhz))
+                .unwrap_or_default();
+            parts.push(format!("{me}{frequency}"));
         }
+        if !self.display_name.is_empty() {
+            parts.push(self.display_name.clone());
+        }
+        if let Some(asel) = self.store.asel() {
+            parts.push(format!("ASEL {asel}"));
+        }
+        let (h, m, sec) = utc_now();
+        parts.push(format!("{h:02}:{m:02}:{sec:02}Z"));
+        parts.join("  -  ")
     }
 
     /// Sends a command if the source takes them; does nothing otherwise.
@@ -673,8 +700,7 @@ impl App {
                 &mut self.layout,
             );
         }
-        // The radar area between the title bar and the chat area.
-        let title = self.title_height();
+        // The radar area above the chat area.
         let chat_background = self
             .style
             .symbology
@@ -683,12 +709,11 @@ impl App {
         let mut window = DisplayList {
             background: chat_background,
             items: vec![Item::Rect {
-                rect: [0, title, w as i32, title + self.view.height as i32],
+                rect: [0, 0, w as i32, self.view.height as i32],
                 color: list.background,
                 filled: true,
             }],
         };
-        list.shift_down(title);
         window.items.extend(list.items);
         self.draw_lists(&mut window);
         let handlers = [Handler {
@@ -703,8 +728,6 @@ impl App {
             background: chat_background,
         };
         chrome::draw_chat(&mut window, w as i32, h as i32, self.style.scale, &chat);
-        let info = self.title_info();
-        self.title_buttons = chrome::draw_title_bar(&mut window, w as i32, self.style.scale, &info);
 
         let pixmap = self.rasterizer.render(&window, w, h)?;
         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(pixmap.data(), w, h);
@@ -757,9 +780,13 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     // EuroScope settings files ship in the sector package's folders.
     let mut symbology_file = options.symbology.clone();
     let (mut list_files, mut general, mut layout) = (Vec::new(), None, None);
+    let mut asr_files = Vec::new();
     if let Some(dir) = &search_dir {
         find_settings_files(dir, 4, &mut |path, name| {
-            if name.contains("symbology") {
+            if name.ends_with(".asr") {
+                asr_files.push(path.to_path_buf());
+            } else if !name.ends_with(".txt") {
+            } else if name.contains("symbology") {
                 symbology_file.get_or_insert_with(|| path.to_path_buf());
             } else if name.contains("list configuration") {
                 list_files.push(path.to_path_buf());
@@ -771,6 +798,12 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         });
     }
     list_files.sort();
+    asr_files.sort_by_key(|p| p.file_name().map(|n| n.to_ascii_lowercase()));
+    if let Some(path) = &options.asr {
+        if !asr_files.contains(path) {
+            asr_files.insert(0, path.clone());
+        }
+    }
     let mut lists: Vec<(ListKind, ListConfig)> = list_files
         .iter()
         .filter_map(|p| ListConfig::load(p).ok())
@@ -825,7 +858,11 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             .map(|n| n.to_string_lossy().trim().to_owned())
             .unwrap_or_default(),
         window: (1.0, 1.0),
-        title_buttons: Vec::new(),
+        asr_files: asr_files.clone(),
+        bridge: SourceSpec::Bridge {
+            address: options.address.clone(),
+            token: options.token.clone(),
+        },
         lists,
         fp_filters,
         sel_under_sil,
@@ -847,6 +884,99 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         }
     }
 
+    // Menus.
+    let names: Vec<SharedString> = asr_files
+        .iter()
+        .map(|p| {
+            p.file_stem()
+                .map(|n| n.to_string_lossy().trim().to_owned())
+                .unwrap_or_default()
+                .into()
+        })
+        .collect();
+    ui.set_display_names(ModelRc::new(VecModel::from(names)));
+    ui.set_bridge_label(format!("Bridge {}", options.address).into());
+    let refresh_lists = {
+        let (app, weak) = (app.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let entries: Vec<ListEntry> = app
+                .borrow()
+                .lists
+                .iter()
+                .map(|(kind, c)| ListEntry {
+                    name: kind.title().into(),
+                    visible: c.visible,
+                })
+                .collect();
+            ui.set_list_entries(ModelRc::new(VecModel::from(entries)));
+        }
+    };
+    refresh_lists();
+    ui.on_toggle_list({
+        let (app, refresh) = (app.clone(), refresh_lists.clone());
+        move |i| {
+            {
+                let mut app = app.borrow_mut();
+                if let Some((_, c)) = app.lists.get_mut(i as usize) {
+                    c.visible = !c.visible;
+                }
+                app.dirty = true;
+            }
+            refresh();
+        }
+    });
+    ui.on_open_display({
+        let app = app.clone();
+        move |i| {
+            let mut app = app.borrow_mut();
+            if let Some(path) = app.asr_files.get(i as usize).cloned() {
+                app.open_display(Some(&path));
+            }
+        }
+    });
+    ui.on_whole_sector({
+        let app = app.clone();
+        move || app.borrow_mut().open_display(None)
+    });
+    ui.on_open_display_file({
+        let app = app.clone();
+        move || {
+            let start = app
+                .borrow()
+                .asr_files
+                .first()
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            let mut dialog = rfd::FileDialog::new().add_filter("EuroScope display", &["asr"]);
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                app.borrow_mut().open_display(Some(&path));
+            }
+        }
+    });
+    ui.on_use_bridge({
+        let app = app.clone();
+        move || {
+            let mut app = app.borrow_mut();
+            let spec = app.bridge.clone();
+            app.auto_center = app.sector.is_none();
+            app.switch_source(spec);
+        }
+    });
+    ui.on_use_demo({
+        let app = app.clone();
+        move || {
+            let mut app = app.borrow_mut();
+            app.auto_center = app.sector.is_none();
+            app.switch_source(SourceSpec::Demo { count: DEMO_COUNT });
+        }
+    });
+    ui.on_exit(|| {
+        let _ = slint::quit_event_loop();
+    });
+
     // Slint reports logical pixels; the scope works in physical ones.
     let scale = {
         let weak = ui.as_weak();
@@ -859,18 +989,11 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
 
     ui.on_pointer({
         let (app, scale) = (app.clone(), scale.clone());
-        let weak = ui.as_weak();
         move |kind, button, x, y| {
-            let Some(ui) = weak.upgrade() else { return };
             let s = scale();
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
             if kind == 0 {
-                let window_at = (button == 0 && app.title_button(at) == Some(TitleButton::Drag))
-                    .then(|| {
-                        let p = ui.window().position();
-                        (p.x, p.y)
-                    });
                 // Middle button on an alpha tag item starts a tag drag.
                 let radar = app.to_radar(at);
                 let tag = (button == 2)
@@ -898,7 +1021,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     last: at,
                     moved: false,
                     tag,
-                    window_at,
                     list,
                 });
                 return;
@@ -909,20 +1031,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             if press.button == button && !press.moved {
                 if let Some((i, part)) = app.list_part(at) {
                     app.list_click(button, i, part);
-                } else if let Some(b) = (button == 0).then(|| app.title_button(at)).flatten() {
-                    match b {
-                        TitleButton::Minimize => ui.window().set_minimized(true),
-                        TitleButton::Maximize => {
-                            let maximized = ui.window().is_maximized();
-                            ui.window().set_maximized(!maximized);
-                        }
-                        TitleButton::Close => {
-                            let _ = slint::quit_event_loop();
-                        }
-                        // What the first button does in EuroScope is not
-                        // known yet.
-                        TitleButton::Restore | TitleButton::Drag => {}
-                    }
                 } else if let Some(r) = app.to_radar(at) {
                     app.click(button, r.0, r.1);
                 }
@@ -933,9 +1041,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     });
     ui.on_moved({
         let (app, scale) = (app.clone(), scale.clone());
-        let weak = ui.as_weak();
         move |x, y| {
-            let Some(ui) = weak.upgrade() else { return };
             let s = scale();
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
@@ -952,14 +1058,6 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                     c.y = y0 + ((at.1 - press.start.1) / k).round() as i32;
                 }
                 app.dirty = true;
-            } else if press.moved && press.window_at.is_some() {
-                // Moving the window brings the mouse back to where it was
-                // pressed, so each move shifts the window by the offset.
-                let dx = (at.0 - press.start.0).round() as i32;
-                let dy = (at.1 - press.start.1).round() as i32;
-                let p = ui.window().position();
-                ui.window()
-                    .set_position(slint::PhysicalPosition::new(p.x + dx, p.y + dy));
             } else if press.moved {
                 match (press.button, &press.tag) {
                     // Right-drag pans, as in EuroScope.
@@ -1017,7 +1115,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             if (width, height) != app.window || s != app.style.scale {
                 app.window = (width, height);
                 app.style.scale = s;
-                let furniture = ((chrome::TITLE_HEIGHT + chrome::chat_height()) as f32 * s) as f64;
+                let furniture = (chrome::chat_height() as f32 * s) as f64;
                 app.view.width = width;
                 app.view.height = (height - furniture).max(1.0);
                 app.dirty = true;
@@ -1035,6 +1133,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 if let Some(image) = app.render() {
                     ui.set_scope(image);
                 }
+                ui.set_title_text(app.window_title().into());
             }
 
             if let Some(path) = &screenshot {
@@ -1055,7 +1154,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
-/// Reports every `.txt` file under `dir`, `depth` folders deep, with its
+/// Reports every file under `dir`, `depth` folders deep, with its
 /// lower-case name.
 fn find_settings_files(dir: &Path, depth: u32, found: &mut dyn FnMut(&Path, &str)) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1070,9 +1169,7 @@ fn find_settings_files(dir: &Path, depth: u32, found: &mut dyn FnMut(&Path, &str
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".txt") {
-            found(&path, &name);
-        }
+        found(&path, &name);
     }
 }
 
