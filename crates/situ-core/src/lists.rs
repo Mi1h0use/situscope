@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::text::decode;
 
 /// One column of a list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Column {
     pub title: String,
     /// Width in characters.

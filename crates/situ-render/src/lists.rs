@@ -118,6 +118,37 @@ impl FpFilters {
     }
 }
 
+/// EuroScope's "on the ground" test: below both limits (Screen layout
+/// `m_OnTheGroundAltitude` and `m_OnTheGroundSpeed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnGround {
+    pub altitude_ft: i32,
+    pub speed_kt: i32,
+}
+
+impl Default for OnGround {
+    fn default() -> Self {
+        Self {
+            altitude_ft: 5000,
+            speed_kt: 40,
+        }
+    }
+}
+
+impl OnGround {
+    pub fn from_settings(s: &KeyValues) -> Self {
+        let d = Self::default();
+        let num = |k: &str, d: i32| s.get(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+        Self {
+            altitude_ft: num("m_OnTheGroundAltitude", d.altitude_ft),
+            speed_kt: num("m_OnTheGroundSpeed", d.speed_kt),
+        }
+    }
+}
+
+/// Arrivals join the Arrival list this close to their destination.
+pub const ARRIVAL_RANGE_NM: f64 = 40.0;
+
 /// What a row needs to know about where it is shown.
 pub struct Context<'a> {
     pub store: &'a TrafficStore,
@@ -125,6 +156,18 @@ pub struct Context<'a> {
     /// My position ID.
     pub my_id: &'a str,
     pub fp_filters: FpFilters,
+    pub on_ground: OnGround,
+    /// UTC time of day in minutes, for times over coordination points.
+    pub utc_minutes: u32,
+}
+
+impl Context<'_> {
+    fn on_ground(&self, t: &Track) -> bool {
+        t.target.as_ref().is_some_and(|tg| {
+            tg.altitude_ft < self.on_ground.altitude_ft
+                && tg.ground_speed_kt < self.on_ground.speed_kt
+        })
+    }
 }
 
 /// One row: the aircraft and each enabled column's text and colour.
@@ -171,8 +214,14 @@ fn tracked_by_me(t: &Track, ctx: &Context) -> bool {
     })
 }
 
-/// Which aircraft a list holds. Departure and arrival lists need the active
-/// airports, which the bridge does not send yet, so they stay empty.
+fn arriving(t: &Track, ctx: &Context) -> bool {
+    t.flight_plan.as_ref().is_some_and(|p| {
+        ctx.store.active_airports().arrival.contains(&p.destination)
+            && (0.0..ARRIVAL_RANGE_NM).contains(&p.distance_to_destination_nm)
+    })
+}
+
+/// Which aircraft a list holds.
 fn member(kind: ListKind, t: &Track, ctx: &Context) -> bool {
     let Some(plan) = t.flight_plan.as_ref() else {
         return false;
@@ -182,7 +231,14 @@ fn member(kind: ListKind, t: &Track, ctx: &Context) -> bool {
         ListKind::SectorInbound => plan.sector_entry_minutes > 0 && !tracked_by_me(t, ctx),
         // Inside my sectors and tracked by me.
         ListKind::SectorExit => tracked_by_me(t, ctx),
-        ListKind::Departure | ListKind::Arrival => false,
+        // On the ground at one of my active departure airports.
+        ListKind::Departure => {
+            ctx.store.active_airports().departure.contains(&plan.origin)
+                && ctx.on_ground(t)
+                && !arriving(t, ctx)
+        }
+        // Bound for one of my active arrival airports and close to it.
+        ListKind::Arrival => arriving(t, ctx),
         ListKind::FlightPlan => {
             let f = ctx.fp_filters;
             let vfr = plan.rules == "V";
@@ -206,8 +262,28 @@ fn member(kind: ListKind, t: &Track, ctx: &Context) -> bool {
     }
 }
 
-/// What a column shows for an aircraft. Items the bridge has no data for
-/// yet are left empty.
+/// Text of the clearance-received flag when set; drawn as a filled box.
+pub const CLEARED_MARK: &str = "\u{25a0}";
+
+fn level(ft: i32) -> String {
+    if ft > 0 {
+        format!("{:03}", ft / 100)
+    } else {
+        String::new()
+    }
+}
+
+/// `HHMM` UTC, `minutes` from now.
+fn time_in(ctx: &Context, minutes: i32) -> String {
+    if minutes < 0 {
+        return String::new();
+    }
+    let t = (ctx.utc_minutes + minutes as u32) % (24 * 60);
+    format!("{:02}{:02}", t / 60, t % 60)
+}
+
+/// What a column shows for an aircraft. Items the bridge has no data for,
+/// and plug-in items, are left empty.
 pub fn cell_text(column: &Column, t: &Track, ctx: &Context) -> String {
     let Some(plan) = t.flight_plan.as_ref() else {
         return String::new();
@@ -215,6 +291,8 @@ pub fn cell_text(column: &Column, t: &Track, ctx: &Context) -> String {
     if !column.item_plugin.is_empty() {
         return String::new();
     }
+    let entry = plan.entry.as_ref();
+    let exit = plan.exit.as_ref();
     match column.item {
         9 => t.callsign.clone(),
         19 => plan.scratchpad.clone(),
@@ -222,23 +300,53 @@ pub fn cell_text(column: &Column, t: &Track, ctx: &Context) -> String {
         63 => plan.rules.clone(),
         61 => plan.origin.clone(),
         17 => plan.destination.clone(),
-        20 => {
-            let level = match plan.cleared_altitude_ft {
-                c if c > situ_proto::CLEARED_VISUAL => c,
-                _ => plan.cruise_altitude_ft,
-            };
-            if level > 0 {
-                format!("{:03}", level / 100)
-            } else {
-                String::new()
-            }
-        }
+        20 => level(match plan.cleared_altitude_ft {
+            c if c > situ_proto::CLEARED_VISUAL => c,
+            _ => plan.cruise_altitude_ft,
+        }),
         60 => plan.assigned_squawk.clone(),
         2 => t
             .target
             .as_ref()
             .map_or(String::new(), |tg| tg.squawk.clone()),
-        26 => {
+        // Assigned heading, or the direct-to point.
+        46 => match plan.assigned_heading {
+            h if h > 0 => format!("H{h:03}"),
+            _ => plan.direct_to.clone(),
+        },
+        34 => plan.direct_to.clone(),
+        56 => plan.sid.clone(),
+        55 => plan.star.clone(),
+        // Departure runway while on the ground at the origin, else arrival.
+        47 => {
+            let departing = ctx.on_ground(t) && !arriving(t, ctx);
+            let (first, second) = if departing {
+                (&plan.departure_runway, &plan.arrival_runway)
+            } else {
+                (&plan.arrival_runway, &plan.departure_runway)
+            };
+            if first.is_empty() { second } else { first }.clone()
+        }
+        58 if plan.cleared => CLEARED_MARK.into(),
+        59 => plan.ground_state.clone(),
+        48 => entry.map_or(String::new(), |c| c.point.clone()),
+        49 => entry.map_or(String::new(), |c| level(c.altitude_ft)),
+        50 if entry.is_some_and(|c| !c.point.is_empty()) => time_in(ctx, plan.sector_entry_minutes),
+        51 => exit.map_or(String::new(), |c| c.point.clone()),
+        52 => exit.map_or(String::new(), |c| {
+            level(match c.altitude_ft {
+                0 => plan.cruise_altitude_ft,
+                a => a,
+            })
+        }),
+        53 if exit.is_some_and(|c| !c.point.is_empty()) => time_in(ctx, plan.sector_exit_minutes),
+        11 => match plan.comm_type.as_str() {
+            "T" | "t" => "/t".into(),
+            "R" | "r" => "/r".into(),
+            "V" | "v" => "  ".into(),
+            _ => "/?".into(),
+        },
+        26 | 64 => {
             let id = if tracked_by_me(t, ctx) {
                 &plan.handoff_target_id
             } else {
@@ -266,6 +374,29 @@ pub fn cell_color(column: &Column, t: &Track, ctx: &Context) -> Color {
     if emergency {
         return datablock("emergency", [255, 50, 50]);
     }
+    // Coordination items show the state of the ongoing coordination.
+    let coordination = plan.and_then(|p| match column.item {
+        48 => p.entry.as_ref().map(|c| c.point_state),
+        49 => p.entry.as_ref().map(|c| c.altitude_state),
+        51 => p.exit.as_ref().map(|c| c.point_state),
+        52 => p.exit.as_ref().map(|c| c.altitude_state),
+        _ => None,
+    });
+    match coordination {
+        Some(situ_proto::COORDINATION_REQUESTED_BY_ME) => {
+            return datablock("ongoing requested by me", [255, 128, 192])
+        }
+        Some(situ_proto::COORDINATION_REQUESTED_BY_OTHER) => {
+            return datablock("ongoing requested by other", [255, 255, 0])
+        }
+        Some(situ_proto::COORDINATION_ACCEPTED | situ_proto::COORDINATION_MANUAL_ACCEPTED) => {
+            return datablock("ongoing accepted", [0, 174, 0])
+        }
+        Some(situ_proto::COORDINATION_REFUSED) => {
+            return datablock("ongoing refused", [255, 147, 0])
+        }
+        _ => {}
+    }
     match column.coloring {
         2 => {
             let level = plan.map_or(0, |p| p.cruise_altitude_ft / 1000);
@@ -276,6 +407,8 @@ pub fn cell_color(column: &Column, t: &Track, ctx: &Context) -> Color {
             }
         }
         n @ 3..=8 => datablock(&format!("user {}", n - 2), [255, 255, 255]),
+        9 if arriving(t, ctx) => datablock("arrivals", [255, 255, 255]),
+        9 => datablock("departures", [255, 255, 255]),
         _ => {
             let state = plan.map_or(FlightPlanState::NonConcerned, |p| p.state);
             match state {
@@ -306,14 +439,14 @@ const LIST_FONT: f32 = 14.0;
 const BUTTON_FONT: f32 = 10.0;
 const TITLE_FONT: f32 = 11.0;
 
-const HEADER_TOP_LINE: Color = [125, 154, 148];
-const HEADER_FILL: Color = [11, 65, 54];
-const HEADER_EDGE: [Color; 2] = [[8, 48, 40], [5, 34, 28]];
+pub(crate) const HEADER_TOP_LINE: Color = [125, 154, 148];
+pub(crate) const HEADER_FILL: Color = [11, 65, 54];
+pub(crate) const HEADER_EDGE: [Color; 2] = [[8, 48, 40], [5, 34, 28]];
 const BUTTON_EDGE: Color = [8, 48, 40];
 const BUTTON_LIGHT: Color = [73, 113, 105];
 /// Fill of the F and S buttons.
 const BUTTON_FILL: Color = [16, 95, 79];
-const HEADER_TEXT: Color = [220, 230, 228];
+pub(crate) const HEADER_TEXT: Color = [220, 230, 228];
 
 /// Width of a list in pixels at scale 1.
 pub fn list_width(config: &ListConfig) -> i32 {
@@ -346,8 +479,10 @@ pub enum ListPart {
     Filter(usize),
     Collapse,
     Close,
-    /// A row, by index.
-    Row(usize),
+    /// A column title, by index among the shown columns: sorts by it.
+    ColumnTitle(usize),
+    /// A cell: row index, then column index among the shown columns.
+    Cell(usize, usize),
 }
 
 /// A list ready to draw.
@@ -511,7 +646,26 @@ pub fn draw(
         }
     };
     let top = y + HEADER_HEIGHT + 1;
+    // Where each column starts and ends, gaps included, for clicks.
+    let spans: Vec<(i32, i32)> = columns
+        .iter()
+        .scan(x + 3, |left, c| {
+            let start = if *left == x + 3 { x } else { *left };
+            *left += c.width as i32 * CHAR_WIDTH + COLUMN_GAP;
+            Some((start, *left))
+        })
+        .collect();
+    let last = spans.len().saturating_sub(1);
+    let span = |i: usize| {
+        let (l, r) = spans[i];
+        (k(l), if i == last { k(x + w) } else { k(r) })
+    };
     for (i, c) in columns.iter().enumerate() {
+        let (l, r) = span(i);
+        parts.push((
+            [l, k(top), r, k(top + ROW_HEIGHT)],
+            ListPart::ColumnTitle(i),
+        ));
         text(
             list,
             place(i, &c.title),
@@ -525,12 +679,17 @@ pub fn draw(
     for (r, row) in rows.iter().enumerate() {
         let ry = top + ROW_HEIGHT * (r as i32 + 1);
         for (i, (s, color)) in row.cells.iter().enumerate() {
-            text(list, place(i, s), ry, s, Face::EuroScope, LIST_FONT, *color);
+            if s == CLEARED_MARK {
+                let cx = place(i, "") + if columns[i].centred { -3 } else { 1 };
+                fill(list, [cx, ry + 3, cx + 6, ry + 11], *color);
+            } else {
+                text(list, place(i, s), ry, s, Face::EuroScope, LIST_FONT, *color);
+            }
         }
-        parts.push((
-            [k(x), k(ry), k(x + w), k(ry + ROW_HEIGHT)],
-            ListPart::Row(r),
-        ));
+        for i in 0..columns.len() {
+            let (l, rr) = span(i);
+            parts.push(([l, k(ry), rr, k(ry + ROW_HEIGHT)], ListPart::Cell(r, i)));
+        }
     }
     parts
 }
@@ -591,6 +750,8 @@ mod tests {
             symbology: &Symbology::default(),
             my_id: "MT",
             fp_filters: FpFilters::default(),
+            on_ground: OnGround::default(),
+            utc_minutes: 0,
         };
         let rows = rows(ListKind::SectorExit, &config, &ctx);
         let names: Vec<&str> = rows.iter().map(|r| r.callsign.as_str()).collect();
@@ -627,5 +788,113 @@ mod tests {
         assert_eq!(at(5, 122), Some(ListPart::SizeButton));
         assert_eq!(at(16, 122), Some(ListPart::ColumnsButton));
         assert_eq!(at(60, 122), Some(ListPart::Header));
+    }
+
+    #[test]
+    fn departure_and_arrival_lists_follow_active_airports() {
+        use situ_proto::{ActiveAirports, Coordination};
+        let mut s = TrafficStore::new();
+        s.apply(
+            ServerMessage::ActiveAirports(ActiveAirports {
+                departure: vec!["CYUL".into()],
+                arrival: vec!["CYUL".into()],
+                runways: vec![],
+            }),
+            0.0,
+        );
+        // On the ground at CYUL, airborne from CYUL, and arriving at CYUL.
+        for (cs, origin, dest, alt, gs, dist) in [
+            ("GND1", "CYUL", "CYYZ", 100, 10, 280.0),
+            ("AIR1", "CYUL", "CYYZ", 9000, 280, 250.0),
+            ("ARR1", "CYYZ", "CYUL", 6000, 220, 25.0),
+            ("FAR1", "CYYZ", "CYUL", 20000, 400, 120.0),
+        ] {
+            s.apply(
+                ServerMessage::FlightPlan(FlightPlan {
+                    callsign: cs.into(),
+                    origin: origin.into(),
+                    destination: dest.into(),
+                    distance_to_destination_nm: dist,
+                    departure_runway: "24L".into(),
+                    arrival_runway: "06R".into(),
+                    cleared: cs == "GND1",
+                    ground_state: if cs == "GND1" {
+                        "TAXI".into()
+                    } else {
+                        String::new()
+                    },
+                    assigned_heading: if cs == "AIR1" { 270 } else { 0 },
+                    direct_to: "BOXUM".into(),
+                    exit: Some(Coordination {
+                        point: "BOXUM".into(),
+                        altitude_ft: 23000,
+                        point_state: situ_proto::COORDINATION_REQUESTED_BY_OTHER,
+                        altitude_state: situ_proto::COORDINATION_NONE,
+                    }),
+                    sector_exit_minutes: 12,
+                    ..Default::default()
+                }),
+                0.0,
+            );
+            s.apply(
+                ServerMessage::Target(Target {
+                    callsign: cs.into(),
+                    altitude_ft: alt,
+                    ground_speed_kt: gs,
+                    ..Default::default()
+                }),
+                0.0,
+            );
+        }
+        let ctx = Context {
+            store: &s,
+            symbology: &Symbology::default(),
+            my_id: "MT",
+            fp_filters: FpFilters::default(),
+            on_ground: OnGround::default(),
+            utc_minutes: 23 * 60 + 55,
+        };
+        let names = |kind| -> Vec<String> {
+            let config = ListConfig::parse(
+                "X
+m_Column:ACID:7:0:9:0:8:1::::0:0.0
+END
+",
+            );
+            rows(kind, &config, &ctx)
+                .into_iter()
+                .map(|r| r.callsign)
+                .collect()
+        };
+        assert_eq!(names(ListKind::Departure), ["GND1"]);
+        assert_eq!(names(ListKind::Arrival), ["ARR1"]);
+
+        let cell = |cs: &str, item: u32| {
+            let column = Column {
+                item,
+                ..Default::default()
+            };
+            cell_text(&column, s.track(cs).unwrap(), &ctx)
+        };
+        assert_eq!(cell("GND1", 47), "24L");
+        assert_eq!(cell("ARR1", 47), "06R");
+        assert_eq!(cell("GND1", 58), CLEARED_MARK);
+        assert_eq!(cell("ARR1", 58), "");
+        assert_eq!(cell("GND1", 59), "TAXI");
+        assert_eq!(cell("AIR1", 46), "H270");
+        assert_eq!(cell("GND1", 46), "BOXUM");
+        assert_eq!(cell("GND1", 51), "BOXUM");
+        assert_eq!(cell("GND1", 52), "230");
+        // Twelve minutes after 23:55 UTC.
+        assert_eq!(cell("GND1", 53), "0007");
+        let color = |item: u32| {
+            let column = Column {
+                item,
+                ..Default::default()
+            };
+            cell_color(&column, s.track("GND1").unwrap(), &ctx)
+        };
+        assert_eq!(color(51), [255, 255, 0]);
+        assert_eq!(color(52), [165, 171, 111]);
     }
 }

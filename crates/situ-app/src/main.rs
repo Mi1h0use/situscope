@@ -3,6 +3,7 @@
 // No console window behind the GUI on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod list_popups;
 mod source;
 
 use std::cell::RefCell;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use list_popups::{Choice, PopupAction};
 use situ_core::asr::Asr;
 use situ_core::ese::{EseData, FreeText};
 use situ_core::geo::{LatLon, Projection, View};
@@ -22,7 +24,8 @@ use situ_proto::{
     DEFAULT_PORT,
 };
 use situ_render::chrome::{self, Handler};
-use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView};
+use situ_render::es_popup::{self, PopupPart};
+use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView, OnGround};
 use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
 use situ_render::situ_menu::{self, MenuAction, MenuHit, MenuLayout, OpenMenu};
 use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
@@ -210,12 +213,21 @@ struct App {
     /// EuroScope's flight plan lists, as configured.
     lists: Vec<(ListKind, ListConfig)>,
     fp_filters: FpFilters,
+    /// Limits of EuroScope's on-the-ground test, for the Departure list.
+    on_ground: OnGround,
     /// SEL drawn under SIL (`m_ConnectSELtoSIL`).
     sel_under_sil: bool,
+    /// Where the last frame drew each list's top-left, by list index; a
+    /// list is moved to fit a window smaller than EuroScope's.
+    list_drawn_at: Vec<(usize, (i32, i32))>,
     /// Where the last frame drew the lists: list index and part.
     list_parts: Vec<([i32; 4], usize, ListPart)>,
     /// VATCANSitu's aircraft menu, when open.
     menu: Option<OpenMenu>,
+    /// A EuroScope popup opened from a list, and what it acts on.
+    popup: Option<(es_popup::Popup, PopupAction)>,
+    /// Where the last frame drew the popup.
+    popup_parts: Vec<([i32; 4], PopupPart)>,
     menu_layout: MenuLayout,
     /// Preferred SFI letters (`prefSFI` in the display file).
     pref_sfi: String,
@@ -439,28 +451,195 @@ impl App {
             .map(|(_, i, p)| (*i, *p))
     }
 
-    /// A click on a list.
-    fn list_click(&mut self, button: i32, index: usize, part: ListPart) {
+    /// A click on a list at a physical pixel.
+    fn list_click(&mut self, button: i32, index: usize, part: ListPart, at: (i32, i32)) {
         let Some((kind, config)) = self.lists.get_mut(index) else {
             return;
         };
+        let kind = *kind;
+        self.dirty = true;
         match (button, part) {
             (0, ListPart::Collapse) => config.header_only = !config.header_only,
             (0, ListPart::Close) => config.visible = false,
-            (0, ListPart::Filter(i)) if *kind == ListKind::FlightPlan => self.fp_filters.toggle(i),
-            (_, ListPart::Row(r)) => {
-                let kind = *kind;
+            (0, ListPart::Filter(i)) if kind == ListKind::FlightPlan => self.fp_filters.toggle(i),
+            (0, ListPart::SizeButton) => {
+                self.popup = Some(list_popups::list_size(index, config, at))
+            }
+            (0, ListPart::ColumnsButton) => {
+                self.popup = Some(list_popups::columns(index, config, at))
+            }
+            // A second click on the sorting column reverses it.
+            (0, ListPart::ColumnTitle(i)) => {
+                let n = i as i32 + 1;
+                config.ordering_column = if config.ordering_column == n { -n } else { n };
+            }
+            (_, ListPart::Cell(r, c)) => {
                 let config = config.clone();
                 let rows = eslists::rows(kind, &config, &self.list_context_data());
-                if let Some(row) = rows.get(r) {
-                    let callsign = row.callsign.clone();
-                    self.select(&callsign);
+                let (Some(row), Some(column)) = (rows.get(r), config.enabled_columns().nth(c))
+                else {
+                    return;
+                };
+                let callsign = row.callsign.clone();
+                self.select(&callsign);
+                let (function, plugin) = if button == 0 {
+                    (column.left_function, &column.left_plugin)
+                } else {
+                    (column.right_function, &column.right_plugin)
+                };
+                if plugin.is_empty() {
+                    self.list_function(function, &callsign, at);
                 }
             }
-            // The size, columns and setup popups are not built yet.
+            // The setup dialog is not built yet.
             _ => {}
         }
+    }
+
+    /// Runs one of EuroScope's tag functions from a list cell. Functions
+    /// not built yet do nothing beyond selecting the aircraft.
+    fn list_function(&mut self, function: u32, callsign: &str, at: (i32, i32)) {
+        let Some(track) = self.store.track(callsign) else {
+            return;
+        };
+        let tracked_by_me =
+            Aircraft::new(track, &self.store, &self.situ).is_some_and(|a| a.tracked_by_me);
+        self.popup = match function {
+            8 => list_popups::handoff(track, &self.store, tracked_by_me, at),
+            11 => list_popups::temp_altitude(track, at),
+            32 => Some(list_popups::comm_type(callsign, at)),
+            _ => None,
+        };
+    }
+
+    /// A click while a list popup is open. Returns true if the popup took
+    /// it; a click outside closes it.
+    fn popup_click(&mut self, button: i32, at: (i32, i32)) -> bool {
+        let Some((mut popup, action)) = self.popup.take() else {
+            return false;
+        };
         self.dirty = true;
+        match es_popup::hit(&self.popup_parts, at.0, at.1) {
+            None => return true,
+            Some(PopupPart::Frame) => {}
+            Some(PopupPart::ScrollUp) => popup.scroll_by(-1),
+            Some(PopupPart::ScrollDown) => popup.scroll_by(1),
+            Some(PopupPart::Entry(i)) if button == 0 => {
+                if popup.entries.get(i).is_some_and(|e| e.enabled) {
+                    return self.popup_choose(popup, action, i, at);
+                }
+            }
+            Some(PopupPart::Entry(_)) => {}
+        }
+        self.popup = Some((popup, action));
+        true
+    }
+
+    /// Acts on entry `i` of a popup. Returns true.
+    fn popup_choose(
+        &mut self,
+        mut popup: es_popup::Popup,
+        action: PopupAction,
+        i: usize,
+        at: (i32, i32),
+    ) -> bool {
+        match action {
+            PopupAction::ListSize(list, sizes) => {
+                if let (Some((_, config)), Some(size)) = (self.lists.get_mut(list), sizes.get(i)) {
+                    config.size = *size;
+                }
+            }
+            // Columns stay open so several can be toggled.
+            PopupAction::Columns(list) => {
+                if let Some((_, config)) = self.lists.get_mut(list) {
+                    if let Some(c) = config.columns.get_mut(i) {
+                        c.enabled = !c.enabled;
+                    }
+                    popup.entries = list_popups::columns_entries(config);
+                }
+                self.popup = Some((popup, PopupAction::Columns(list)));
+            }
+            PopupAction::Aircraft(cs, choices) => {
+                let Some(choice) = choices.get(i).cloned() else {
+                    return true;
+                };
+                self.aircraft_choice(cs, choice, at);
+            }
+        }
+        true
+    }
+
+    fn aircraft_choice(&mut self, cs: String, choice: Choice, at: (i32, i32)) {
+        let handoff = |action, to: String| {
+            let callsign = cs.clone();
+            move |id| {
+                ClientMessage::Handoff(Handoff {
+                    id,
+                    callsign,
+                    action,
+                    to,
+                })
+            }
+        };
+        match choice {
+            Choice::Assume => {
+                let callsign = cs.clone();
+                self.command(|id| ClientMessage::Track(AircraftCommand { id, callsign }))
+            }
+            Choice::Accept => self.command(handoff(HandoffAction::Accept, String::new())),
+            Choice::Refuse => self.command(handoff(HandoffAction::Refuse, String::new())),
+            Choice::Transfer(to) => self.command(handoff(HandoffAction::Initiate, to)),
+            Choice::ManualTransfer => {
+                self.popup = Some(list_popups::manual_transfer(&cs, &self.store, at));
+            }
+            Choice::Release => {
+                let callsign = cs.clone();
+                self.command(|id| ClientMessage::Release(AircraftCommand { id, callsign }))
+            }
+            Choice::Uncorrelate => {
+                let callsign = cs.clone();
+                self.command(|id| ClientMessage::Uncorrelate(AircraftCommand { id, callsign }))
+            }
+            Choice::ClearedAltitude(altitude_ft) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetClearedAltitude(situ_proto::SetClearedAltitude {
+                        id,
+                        callsign,
+                        altitude_ft,
+                    })
+                })
+            }
+            Choice::Comm(c) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetCommType(situ_proto::SetCommType {
+                        id,
+                        callsign,
+                        comm: c.to_string(),
+                    })
+                })
+            }
+        }
+    }
+
+    /// The pointer moved: hover highlight in the popup.
+    fn popup_hover(&mut self, at: (i32, i32)) {
+        let hit = es_popup::hit(&self.popup_parts, at.0, at.1);
+        if let Some((popup, _)) = self.popup.as_mut() {
+            let hover = match hit {
+                Some(PopupPart::Entry(i)) => Some(i),
+                _ => popup.hover,
+            };
+            if hover != popup.hover {
+                popup.hover = hover;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn over_popup(&self, at: (f64, f64)) -> bool {
+        self.popup.is_some() && es_popup::hit(&self.popup_parts, at.0 as i32, at.1 as i32).is_some()
     }
 
     fn list_context_data(&self) -> eslists::Context<'_> {
@@ -469,6 +648,8 @@ impl App {
             symbology: &self.style.symbology,
             my_id: &self.situ.my_id,
             fp_filters: self.fp_filters,
+            on_ground: self.on_ground,
+            utc_minutes: (utc_seconds() % 86_400 / 60) as u32,
         }
     }
 
@@ -484,6 +665,7 @@ impl App {
         let filters = self.fp_filters.as_array();
         let mut parts = Vec::new();
         let mut sil_corner = None;
+        let mut drawn_at = Vec::new();
         for (i, (kind, config)) in self.lists.iter().enumerate() {
             if !config.visible {
                 continue;
@@ -498,10 +680,16 @@ impl App {
                     at = corner;
                 }
             }
+            // Keep the list inside a window smaller than EuroScope's.
+            let width = eslists::list_width(config);
+            let max_x = (self.window.0 / s as f64) as i32 - width;
+            let max_y = (self.view.height / s as f64) as i32 - eslists::HEADER_HEIGHT;
+            at = (at.0.min(max_x).max(0), at.1.min(max_y).max(0));
             if *kind == ListKind::SectorInbound {
-                let bottom = config.y - ES_TITLE_BAR + eslists::list_height(config, rows.len());
-                sil_corner = Some((config.x, bottom + 6));
+                let bottom = at.1 + eslists::list_height(config, rows.len());
+                sil_corner = Some((at.0, bottom + 6));
             }
+            drawn_at.push((i, at));
             let view = ListView {
                 kind: *kind,
                 config,
@@ -514,6 +702,7 @@ impl App {
             }
         }
         self.list_parts = parts;
+        self.list_drawn_at = drawn_at;
     }
 
     /// The window title: what EuroScope's title bar shows.
@@ -887,6 +1076,13 @@ impl App {
         };
         window.items.extend(list.items);
         self.draw_lists(&mut window);
+        // A list popup, over everything.
+        self.popup_parts = match &self.popup {
+            Some((popup, _)) => {
+                es_popup::draw(&mut window, popup, (w as i32, h as i32), self.style.scale)
+            }
+            None => Vec::new(),
+        };
         let handlers = [Handler {
             name: "Situscope".into(),
             unread: false,
@@ -986,9 +1182,11 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         .and_then(|p| KeyValues::load(&p).ok())
         .unwrap_or_default();
     let fp_filters = FpFilters::from_settings(&general);
-    let sel_under_sil = layout
+    let layout = layout
         .and_then(|p| KeyValues::load(&p).ok())
-        .is_some_and(|l| l.flag("m_ConnectSELtoSIL", false));
+        .unwrap_or_default();
+    let sel_under_sil = layout.flag("m_ConnectSELtoSIL", false);
+    let on_ground = OnGround::from_settings(&layout);
     let mut style = Style::default();
     if let Some(Ok(symbology)) = symbology_file.as_deref().map(Symbology::load) {
         style.apply_symbology(&symbology);
@@ -1036,9 +1234,13 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
         },
         lists,
         fp_filters,
+        on_ground,
         sel_under_sil,
         list_parts: Vec::new(),
+        list_drawn_at: Vec::new(),
         menu: None,
+        popup: None,
+        popup_parts: Vec::new(),
         menu_layout: MenuLayout::default(),
         pref_sfi: "ABCDEFGHIJ".into(),
         clock_second: 0,
@@ -1168,6 +1370,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
             if kind == 2 {
+                app.popup_hover((at.0 as i32, at.1 as i32));
                 if let Some(r) = app.to_radar(at) {
                     app.hover(r.0 as i32, r.1 as i32);
                 }
@@ -1189,9 +1392,15 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                             .unwrap_or(situ::DEFAULT_TAG_OFFSET);
                         (h.callsign, offset)
                     });
-                let list = match app.list_part(at) {
+                let over_popup = app.over_popup(at);
+                let tag = tag.filter(|_| !over_popup);
+                let list = match app.list_part(at).filter(|_| !over_popup) {
                     Some((i, ListPart::Header)) if button == 0 => {
-                        app.lists.get(i).map(|(_, c)| (i, (c.x, c.y)))
+                        // Drag from where it is shown.
+                        app.list_drawn_at
+                            .iter()
+                            .find(|(n, _)| *n == i)
+                            .map(|(_, (x, y))| (i, (*x, *y + ES_TITLE_BAR)))
                     }
                     _ => None,
                 };
@@ -1209,8 +1418,10 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                 return;
             };
             if press.button == button && !press.moved {
-                if let Some((i, part)) = app.list_part(at) {
-                    app.list_click(button, i, part);
+                let point = (at.0 as i32, at.1 as i32);
+                if app.popup_click(button, point) {
+                } else if let Some((i, part)) = app.list_part(at) {
+                    app.list_click(button, i, part, point);
                 } else if let Some(r) = app.to_radar(at) {
                     app.click(button, r.0, r.1);
                 }
@@ -1263,6 +1474,14 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let s = scale();
             let mut app = app.borrow_mut();
             // One mouse wheel notch is about 60-120 units depending on the OS.
+            let at = (x as f64 * s, y as f64 * s);
+            if app.over_popup(at) {
+                if let Some((popup, _)) = app.popup.as_mut() {
+                    popup.scroll_by(if delta > 0.0 { -1 } else { 1 });
+                }
+                app.dirty = true;
+                return;
+            }
             let factor = (delta as f64 / 400.0).clamp(-1.0, 1.0).exp();
             if let Some((x, y)) = app.to_radar((x as f64 * s, y as f64 * s)) {
                 app.view.zoom_at(x, y, factor);

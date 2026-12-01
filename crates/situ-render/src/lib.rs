@@ -5,6 +5,7 @@
 
 pub mod chrome;
 pub mod display_list;
+pub mod es_popup;
 pub mod fonts;
 pub mod lists;
 pub mod raster;
