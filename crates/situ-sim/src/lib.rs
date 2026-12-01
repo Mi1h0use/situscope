@@ -73,6 +73,8 @@ struct Aircraft {
     target_alt: f64,
     squawk: String,
     plan: FlightPlan,
+    /// Separated from its flight plan by a command.
+    uncorrelated: bool,
 }
 
 /// Aircraft wandering inside a circle around the centre.
@@ -167,6 +169,7 @@ impl Generator {
                 alt,
                 target_alt,
                 squawk,
+                uncorrelated: false,
             });
         }
         // Colliding random callsigns would make two aircraft share a track.
@@ -364,6 +367,14 @@ impl Generator {
                 plan.scratchpad = c.text.clone();
                 Ok(())
             }
+            ClientMessage::SetCommType(c) => {
+                plan.comm_type = c.comm.clone();
+                Ok(())
+            }
+            ClientMessage::Uncorrelate(_) => {
+                a.uncorrelated = true;
+                Ok(())
+            }
             ClientMessage::Hello(_) | ClientMessage::Unknown => unreachable!(),
         };
         let updates = if result.is_ok() {
@@ -400,7 +411,11 @@ fn published(plan: &FlightPlan) -> FlightPlan {
         tracking_id: position_id(&plan.tracking_controller).into(),
         handoff_target_id: position_id(&plan.handoff_target).into(),
         capabilities: if jet { "L" } else { "G" }.into(),
-        comm_type: "v".into(),
+        comm_type: if plan.comm_type.is_empty() {
+            "v".into()
+        } else {
+            plan.comm_type.clone()
+        },
         // Notified traffic is on its way in; mine is inside.
         sector_entry_minutes: match plan.state {
             FlightPlanState::Notified | FlightPlanState::TransferToMe => 6,
@@ -446,7 +461,7 @@ impl Aircraft {
             mode_c: true,
             radar_flags: Some(situ_proto::RADAR_PRIMARY | situ_proto::RADAR_MODE_C),
             ident: false,
-            correlated: Some(true),
+            correlated: Some(!self.uncorrelated),
         }
     }
 }

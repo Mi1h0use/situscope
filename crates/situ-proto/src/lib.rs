@@ -363,6 +363,9 @@ pub enum ClientMessage {
     Handoff(Handoff),
     SetClearedAltitude(SetClearedAltitude),
     SetScratchpad(SetScratchpad),
+    /// Breaks the link between the radar target and its flight plan.
+    Uncorrelate(AircraftCommand),
+    SetCommType(SetCommType),
     #[serde(other)]
     Unknown,
 }
@@ -371,9 +374,11 @@ impl ClientMessage {
     /// The command id, or `None` for `hello` and unknown messages.
     pub fn id(&self) -> Option<u64> {
         match self {
-            ClientMessage::Select(c) | ClientMessage::Track(c) | ClientMessage::Release(c) => {
-                Some(c.id)
-            }
+            ClientMessage::Select(c)
+            | ClientMessage::Track(c)
+            | ClientMessage::Release(c)
+            | ClientMessage::Uncorrelate(c) => Some(c.id),
+            ClientMessage::SetCommType(c) => Some(c.id),
             ClientMessage::Handoff(c) => Some(c.id),
             ClientMessage::SetClearedAltitude(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
@@ -384,9 +389,11 @@ impl ClientMessage {
     /// The aircraft a command is about.
     pub fn callsign(&self) -> Option<&str> {
         match self {
-            ClientMessage::Select(c) | ClientMessage::Track(c) | ClientMessage::Release(c) => {
-                Some(&c.callsign)
-            }
+            ClientMessage::Select(c)
+            | ClientMessage::Track(c)
+            | ClientMessage::Release(c)
+            | ClientMessage::Uncorrelate(c) => Some(&c.callsign),
+            ClientMessage::SetCommType(c) => Some(&c.callsign),
             ClientMessage::Handoff(c) => Some(&c.callsign),
             ClientMessage::SetClearedAltitude(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
@@ -429,6 +436,14 @@ pub struct SetClearedAltitude {
     pub callsign: String,
     /// Same encoding as [`FlightPlan::cleared_altitude_ft`]; 0 clears it.
     pub altitude_ft: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetCommType {
+    pub id: u64,
+    pub callsign: String,
+    /// `v` voice, `r` receive only, `t` text.
+    pub comm: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

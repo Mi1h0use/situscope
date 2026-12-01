@@ -65,6 +65,15 @@ int main() {
               cmd, error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::SetScratchpad && cmd.text == "\xE9t?");
 
+    CHECK(situ::parseCommand(R"({"type":"set_comm_type","id":12,"callsign":"A","comm":"r"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetCommType && cmd.text == "r");
+    CHECK(situ::parseCommand(R"({"type":"set_comm_type","id":13,"callsign":"A","comm":"x"})", cmd,
+                             error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"uncorrelate","id":14,"callsign":"A"})", cmd, error) ==
+          ParseResult::Command);
+    CHECK(cmd.kind == Kind::Uncorrelate);
+
     // Without an id there is nobody to answer; a repeated hello is ignored.
     CHECK(situ::parseCommand(R"({"type":"track","callsign":"A"})", cmd, error) == ParseResult::Ignore);
     CHECK(situ::parseCommand(R"({"type":"track","id":-1,"callsign":"A"})", cmd, error) ==

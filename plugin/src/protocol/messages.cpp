@@ -431,6 +431,16 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
             return ParseResult::Invalid;
         }
         out.kind = Kind::SetClearedAltitude;
+    } else if (*type == "uncorrelate") {
+        out.kind = Kind::Uncorrelate;
+    } else if (*type == "set_comm_type") {
+        const std::string* comm = field("comm");
+        if (!comm || (*comm != "v" && *comm != "r" && *comm != "t")) {
+            error = "comm must be v, r or t";
+            return ParseResult::Invalid;
+        }
+        out.text = *comm;
+        out.kind = Kind::SetCommType;
     } else if (*type == "set_scratchpad") {
         const std::string* text = field("text");
         if (text) out.text = toLatin1(*text);

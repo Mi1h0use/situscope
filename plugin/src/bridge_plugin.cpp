@@ -156,7 +156,8 @@ std::string BridgePlugin::execute(const Command& cmd) {
             SetASELAircraft(fp);
             return "";
         case Kind::Track:
-            if (mine) return "";
+            // On my own aircraft this recalls a pending handoff.
+            if (mine) return fp.StartTracking() ? "" : "EuroScope refused to recall the handoff";
             if (!tracker.empty()) return "tracked by " + tracker;
             return fp.StartTracking() ? "" : "EuroScope refused to assume it";
         case Kind::Release:
@@ -179,6 +180,13 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.GetControllerAssignedData().SetClearedAltitude(cmd.altitudeFt)
                        ? ""
                        : "EuroScope refused the altitude";
+        case Kind::Uncorrelate:
+            fp.Uncorrelate();
+            return "";
+        case Kind::SetCommType:
+            return fp.GetControllerAssignedData().SetCommunicationType(cmd.text[0])
+                       ? ""
+                       : "EuroScope refused the comm type";
         case Kind::SetScratchpad:
             return fp.GetControllerAssignedData().SetScratchPadString(cmd.text.c_str())
                        ? ""

@@ -108,13 +108,15 @@ struct Command {
         HandoffRefuse,
         SetClearedAltitude,
         SetScratchpad,
+        Uncorrelate,
+        SetCommType,
     };
     Kind kind = Kind::Select;
     std::uint64_t id = 0;
     std::string callsign;
     std::string to;       // HandoffInitiate
     int altitudeFt = 0;   // SetClearedAltitude
-    std::string text;     // SetScratchpad
+    std::string text;     // SetScratchpad; SetCommType: v, r or t
 };
 
 enum class ParseResult {

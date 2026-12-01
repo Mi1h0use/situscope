@@ -42,10 +42,14 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"handoff","id":6,"callsign":"ACA123","action":"refuse"}
 {"type":"set_cleared_altitude","id":7,"callsign":"ACA123","altitude_ft":24000}
 {"type":"set_scratchpad","id":8,"callsign":"ACA123","text":"RV"}
+{"type":"set_comm_type","id":9,"callsign":"ACA123","comm":"r"}
+{"type":"uncorrelate","id":10,"callsign":"ACA123"}
 ```
 
-`select` makes the aircraft the ASEL. `track` assumes it, `release` drops
-it. `set_cleared_altitude` takes the same values as `cleared_altitude_ft`
+`select` makes the aircraft the ASEL. `track` assumes it, or on an aircraft
+already tracked by me recalls a pending handoff; `release` drops it.
+`set_comm_type` takes `v` (voice), `r` (receive only) or `t` (text).
+`uncorrelate` separates the radar target from its flight plan. `set_cleared_altitude` takes the same values as `cleared_altitude_ft`
 below; 0 clears it. An empty `text` clears the scratchpad.
 
 The bridge answers every command, to that display only, with a `result`
