@@ -416,6 +416,71 @@ impl Generator {
                 a.uncorrelated = true;
                 Ok(())
             }
+            ClientMessage::SetGroundState(c) => {
+                if !situ_proto::GROUND_STATES.contains(&c.state.as_str()) {
+                    Err(format!("unknown ground state {}", c.state))
+                } else {
+                    plan.ground_state = if c.state == "NSTS" {
+                        String::new()
+                    } else {
+                        c.state.clone()
+                    };
+                    Ok(())
+                }
+            }
+            ClientMessage::SetCleared(c) => {
+                plan.cleared = c.cleared;
+                Ok(())
+            }
+            ClientMessage::SetSquawk(c) => {
+                let octal =
+                    c.squawk.len() == 4 && c.squawk.chars().all(|d| ('0'..='7').contains(&d));
+                if octal {
+                    plan.assigned_squawk = c.squawk.clone();
+                    Ok(())
+                } else {
+                    Err("a squawk is four octal digits".into())
+                }
+            }
+            ClientMessage::SetFinalAltitude(c) => {
+                if c.altitude_ft <= 0 {
+                    Err("invalid altitude".into())
+                } else {
+                    plan.cruise_altitude_ft = c.altitude_ft;
+                    Ok(())
+                }
+            }
+            ClientMessage::AmendFlightPlan(m) => {
+                let set = |field: &mut String, v: &Option<String>| {
+                    if let Some(v) = v {
+                        *field = v.clone();
+                    }
+                };
+                set(&mut plan.rules, &m.rules);
+                set(&mut plan.aircraft_info, &m.aircraft_info);
+                set(&mut plan.origin, &m.origin);
+                set(&mut plan.destination, &m.destination);
+                set(&mut plan.alternate, &m.alternate);
+                set(&mut plan.departure_estimated, &m.departure_estimated);
+                set(&mut plan.departure_actual, &m.departure_actual);
+                set(&mut plan.enroute_hours, &m.enroute_hours);
+                set(&mut plan.enroute_minutes, &m.enroute_minutes);
+                set(&mut plan.fuel_hours, &m.fuel_hours);
+                set(&mut plan.fuel_minutes, &m.fuel_minutes);
+                set(&mut plan.route, &m.route);
+                set(&mut plan.remarks, &m.remarks);
+                if let Some(tas) = m.true_airspeed_kt {
+                    plan.true_airspeed_kt = tas;
+                }
+                if let Some(alt) = m.altitude_ft {
+                    plan.cruise_altitude_ft = alt;
+                }
+                // The type is the middle of the aircraft information.
+                if let Some(ty) = plan.aircraft_info.split('/').nth(1) {
+                    plan.aircraft_type = ty.to_owned();
+                }
+                Ok(())
+            }
             ClientMessage::Hello(_) | ClientMessage::Unknown => unreachable!(),
         };
         let updates = if result.is_ok() {
@@ -476,8 +541,45 @@ fn published(a: &Aircraft) -> FlightPlan {
         } else {
             -1.0
         },
+        aircraft_info: if plan.aircraft_info.is_empty() {
+            format!("{}/{}/L", plan.wake, plan.aircraft_type)
+        } else {
+            plan.aircraft_info.clone()
+        },
+        true_airspeed_kt: if plan.true_airspeed_kt == 0 {
+            if jet {
+                450
+            } else {
+                110
+            }
+        } else {
+            plan.true_airspeed_kt
+        },
+        route_points: route_points(plan),
         ..plan.clone()
     }
+}
+
+/// The route as plain points, all direct, as a compiled route would list
+/// them without navigation data.
+fn route_points(plan: &FlightPlan) -> Vec<situ_proto::RoutePoint> {
+    let mut names = vec![plan.origin.clone()];
+    names.extend(
+        plan.route
+            .split_whitespace()
+            .filter(|t| *t != "DCT")
+            .map(|t| t.split('/').next().unwrap_or(t).to_owned()),
+    );
+    names.push(plan.destination.clone());
+    names.retain(|n| !n.is_empty());
+    names
+        .into_iter()
+        .map(|name| situ_proto::RoutePoint {
+            name,
+            airway_class: situ_proto::AIRWAY_NO_DATA_DIRECT,
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// A few aircraft parked at CYUL in different ground states, for the

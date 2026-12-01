@@ -1,6 +1,7 @@
 #include "bridge_plugin.h"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -26,6 +27,27 @@ const char* const kAselKey = "asel";
 const std::chrono::seconds kTargetTimeout{60};
 
 std::string text(const char* s) { return s ? std::string(s) : std::string(); }
+
+// EuroScope keeps ground states and the clearance flag as scratch pad codes:
+// setting the pad to one changes the state. The pad text is put back after.
+bool setScratchCode(CFlightPlan& fp, const char* code) {
+    CFlightPlanControllerAssignedData assigned = fp.GetControllerAssignedData();
+    const std::string previous = text(assigned.GetScratchPadString());
+    if (!assigned.SetScratchPadString(code)) return false;
+    if (previous != code) assigned.SetScratchPadString(previous.c_str());
+    return true;
+}
+
+// Current UTC time plus `minutes`, as HHMM.
+std::string etaIn(int minutes) {
+    using namespace std::chrono;
+    long now = static_cast<long>(
+        duration_cast<std::chrono::minutes>(system_clock::now().time_since_epoch()).count());
+    long t = (now + minutes) % (24 * 60);
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "%02ld%02ld", t / 60, t % 60);
+    return buf;
+}
 
 const char* stateName(int state) {
     switch (state) {
@@ -219,6 +241,47 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.GetControllerAssignedData().SetCommunicationType(cmd.text[0])
                        ? ""
                        : "EuroScope refused the comm type";
+        case Kind::SetGroundState:
+            return setScratchCode(fp, cmd.text.c_str()) ? "" : "EuroScope refused the ground state";
+        case Kind::SetCleared:
+            return setScratchCode(fp, cmd.cleared ? "CLEA" : "NOTC")
+                       ? ""
+                       : "EuroScope refused the clearance flag";
+        case Kind::SetSquawk:
+            return fp.GetControllerAssignedData().SetSquawk(cmd.text.c_str())
+                       ? ""
+                       : "EuroScope refused the squawk";
+        case Kind::SetFinalAltitude:
+            return fp.GetControllerAssignedData().SetFinalAltitude(cmd.altitudeFt)
+                       ? ""
+                       : "EuroScope refused the level";
+        case Kind::AmendFlightPlan: {
+            if (!tracker.empty() && !mine) return "tracked by " + tracker;
+            const Command::Amendment& a = cmd.amendment;
+            CFlightPlanData data = fp.GetFlightPlanData();
+            bool ok = true;
+            if (a.hasRules) ok = data.SetPlanType(a.rules.c_str()) && ok;
+            if (a.hasAircraftInfo) ok = data.SetAircraftInfo(a.aircraftInfo.c_str()) && ok;
+            if (a.hasOrigin) ok = data.SetOrigin(a.origin.c_str()) && ok;
+            if (a.hasDestination) ok = data.SetDestination(a.destination.c_str()) && ok;
+            if (a.hasAlternate) ok = data.SetAlternate(a.alternate.c_str()) && ok;
+            if (a.hasTas) ok = data.SetTrueAirspeed(a.trueAirspeedKt) && ok;
+            if (a.hasAltitude) ok = data.SetFinalAltitude(a.altitudeFt) && ok;
+            if (a.hasDepartureEstimated) {
+                ok = data.SetEstimatedDepartureTime(a.departureEstimated.c_str()) && ok;
+            }
+            if (a.hasDepartureActual) {
+                ok = data.SetActualDepartureTime(a.departureActual.c_str()) && ok;
+            }
+            if (a.hasEnrouteHours) ok = data.SetEnrouteHours(a.enrouteHours.c_str()) && ok;
+            if (a.hasEnrouteMinutes) ok = data.SetEnrouteMinutes(a.enrouteMinutes.c_str()) && ok;
+            if (a.hasFuelHours) ok = data.SetFuelHours(a.fuelHours.c_str()) && ok;
+            if (a.hasFuelMinutes) ok = data.SetFuelMinutes(a.fuelMinutes.c_str()) && ok;
+            if (a.hasRoute) ok = data.SetRoute(a.route.c_str()) && ok;
+            if (a.hasRemarks) ok = data.SetRemarks(a.remarks.c_str()) && ok;
+            if (!ok) return "EuroScope refused a field";
+            return data.AmendFlightPlan() ? "" : "EuroScope refused the amendment";
+        }
         case Kind::SetScratchpad:
             return fp.GetControllerAssignedData().SetScratchPadString(cmd.text.c_str())
                        ? ""
@@ -268,6 +331,27 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.destination = text(data.GetDestination());
     f.route = text(data.GetRoute());
     f.cruiseAltitudeFt = data.GetFinalAltitude();
+    f.aircraftInfo = text(data.GetAircraftInfo());
+    f.alternate = text(data.GetAlternate());
+    f.trueAirspeedKt = data.GetTrueAirspeed();
+    f.departureEstimated = text(data.GetEstimatedDepartureTime());
+    f.departureActual = text(data.GetActualDepartureTime());
+    f.enrouteHours = text(data.GetEnrouteHours());
+    f.enrouteMinutes = text(data.GetEnrouteMinutes());
+    f.fuelHours = text(data.GetFuelHours());
+    f.fuelMinutes = text(data.GetFuelMinutes());
+    CFlightPlanExtractedRoute route = fp.GetExtractedRoute();
+    for (int i = 0; i < route.GetPointsNumber(); ++i) {
+        FlightPlan::RoutePoint p;
+        p.name = text(route.GetPointName(i));
+        if (i > 0) {
+            p.airway = text(route.GetPointAirwayName(i));
+            p.airwayClass = route.GetPointAirwayClassification(i);
+        }
+        int minutes = route.GetPointDistanceInMinutes(i);
+        if (minutes >= 0) p.eta = etaIn(minutes);
+        f.routePoints.push_back(p);
+    }
     char capabilities = data.GetCapibilities();
     if (capabilities > ' ' && capabilities != '?') f.capabilities = std::string(1, capabilities);
     f.remarks = text(data.GetRemarks());

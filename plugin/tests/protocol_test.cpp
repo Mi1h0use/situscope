@@ -70,6 +70,31 @@ int main() {
     CHECK(cmd.kind == Kind::SetCommType && cmd.text == "r");
     CHECK(situ::parseCommand(R"({"type":"set_comm_type","id":13,"callsign":"A","comm":"x"})", cmd,
                              error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"set_ground_state","id":15,"callsign":"A","state":"PUSH"})",
+                             cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetGroundState && cmd.text == "PUSH");
+    CHECK(situ::parseCommand(R"({"type":"set_ground_state","id":16,"callsign":"A","state":"X"})",
+                             cmd, error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"set_cleared","id":17,"callsign":"A","cleared":true})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetCleared && cmd.cleared);
+    CHECK(situ::parseCommand(R"({"type":"set_squawk","id":18,"callsign":"A","squawk":"2381"})", cmd,
+                             error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"set_squawk","id":19,"callsign":"A","squawk":"2371"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetSquawk && cmd.text == "2371");
+    CHECK(situ::parseCommand(
+              R"({"type":"set_final_altitude","id":20,"callsign":"A","altitude_ft":35000})", cmd,
+              error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetFinalAltitude && cmd.altitudeFt == 35000);
+    CHECK(situ::parseCommand(
+              R"({"type":"amend_flight_plan","id":21,"callsign":"A","route":"KANUR T781","altitude_ft":33000,"rules":"V"})",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::AmendFlightPlan && cmd.amendment.hasRoute &&
+          cmd.amendment.route == "KANUR T781" && cmd.amendment.altitudeFt == 33000 &&
+          cmd.amendment.rules == "V" && !cmd.amendment.hasOrigin);
+    CHECK(situ::parseCommand(R"({"type":"amend_flight_plan","id":22,"callsign":"A","rules":"X"})",
+                             cmd, error) == ParseResult::Invalid);
     CHECK(situ::parseCommand(R"({"type":"uncorrelate","id":14,"callsign":"A"})", cmd, error) ==
           ParseResult::Command);
     CHECK(cmd.kind == Kind::Uncorrelate);

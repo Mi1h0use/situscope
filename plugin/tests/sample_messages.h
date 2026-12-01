@@ -71,6 +71,16 @@ inline std::vector<Sample> sampleMessages() {
     plan.exit.altitudeFt = 24000;
     plan.exit.pointState = 4;
     plan.exit.altitudeState = 2;
+    plan.aircraftInfo = "M/B38M/L";
+    plan.alternate = "CYOW";
+    plan.trueAirspeedKt = 450;
+    plan.departureEstimated = "2330";
+    plan.departureActual = "2335";
+    plan.enrouteHours = "1";
+    plan.enrouteMinutes = "05";
+    plan.fuelHours = "3";
+    plan.fuelMinutes = "10";
+    plan.routePoints = {{"CYUL", "", 0, ""}, {"KANUR", "T781", 0, "2350"}, {"CYYZ", "", 3, "0040"}};
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";

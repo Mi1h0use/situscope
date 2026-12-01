@@ -69,6 +69,36 @@ fn parses_messages_written_by_the_bridge() {
     let exit = f.exit.as_ref().unwrap();
     assert_eq!((exit.point.as_str(), exit.altitude_ft), ("KANUR", 24000));
     assert_eq!((exit.point_state, exit.altitude_state), (4, 2));
+    assert_eq!(
+        (f.aircraft_info.as_str(), f.alternate.as_str()),
+        ("M/B38M/L", "CYOW")
+    );
+    assert_eq!(f.true_airspeed_kt, 450);
+    assert_eq!(
+        (f.departure_estimated.as_str(), f.departure_actual.as_str()),
+        ("2330", "2335")
+    );
+    assert_eq!(
+        (f.enroute_hours.as_str(), f.enroute_minutes.as_str()),
+        ("1", "05")
+    );
+    assert_eq!(
+        (f.fuel_hours.as_str(), f.fuel_minutes.as_str()),
+        ("3", "10")
+    );
+    let names: Vec<&str> = f.route_points.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["CYUL", "KANUR", "CYYZ"]);
+    assert_eq!(
+        (
+            f.route_points[1].airway.as_str(),
+            f.route_points[1].eta.as_str()
+        ),
+        ("T781", "2350")
+    );
+    assert_eq!(
+        f.route_points[2].airway_class,
+        situ_proto::AIRWAY_NO_DATA_DIRECT
+    );
     assert!(f.entry.is_none());
     assert_eq!(f.distance_to_destination_nm, 271.5);
 

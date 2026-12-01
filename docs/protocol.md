@@ -44,6 +44,11 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"set_scratchpad","id":8,"callsign":"ACA123","text":"RV"}
 {"type":"set_comm_type","id":9,"callsign":"ACA123","comm":"r"}
 {"type":"uncorrelate","id":10,"callsign":"ACA123"}
+{"type":"set_ground_state","id":11,"callsign":"ACA123","state":"PUSH"}
+{"type":"set_cleared","id":12,"callsign":"ACA123","cleared":true}
+{"type":"set_squawk","id":13,"callsign":"ACA123","squawk":"2371"}
+{"type":"set_final_altitude","id":14,"callsign":"ACA123","altitude_ft":35000}
+{"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
 `select` makes the aircraft the ASEL. `track` assumes it, or on an aircraft
@@ -51,6 +56,16 @@ already tracked by me recalls a pending handoff; `release` drops it.
 `set_comm_type` takes `v` (voice), `r` (receive only) or `t` (text).
 `uncorrelate` separates the radar target from its flight plan. `set_cleared_altitude` takes the same values as `cleared_altitude_ft`
 below; 0 clears it. An empty `text` clears the scratchpad.
+`set_ground_state` takes `NSTS` (no state), `STUP`, `PUSH`, `TAXI` or
+`DEPA`; it and `set_cleared` go through EuroScope's scratch pad codes, and
+the scratch pad text is put back afterwards. `set_squawk` takes four octal
+digits. `set_final_altitude` sets the controller's final level (RFL).
+`amend_flight_plan` changes only the fields it carries (`rules`,
+`aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
+`altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,
+`enroute_minutes`, `fuel_hours`, `fuel_minutes`, `route`, `remarks`) and
+sends the amended plan; it is refused while another controller tracks the
+aircraft.
 
 The bridge answers every command, to that display only, with a `result`
 carrying the same `id`. Commands are carried out in the order they arrive,
@@ -121,8 +136,15 @@ ones. `ground_state` is EuroScope's (`STUP`, `PUSH`, `TAXI`, `DEPA`, ...),
 `direct_to` the point cleared direct to. `entry` and `exit` describe sector
 entry and exit coordination: `point`, `altitude_ft`, and `point_state` /
 `altitude_state` (1 none, 2 requested by me, 3 requested by another
-controller, 4 accepted, 5 refused, 6 manually accepted). Empty values are
-omitted.
+controller, 4 accepted, 5 refused, 6 manually accepted).
+`aircraft_info` is the aircraft field as filed (`M/B38M/L`), with
+`alternate`, `true_airspeed_kt`, `departure_estimated` and
+`departure_actual` (`HHMM`), and `enroute_hours` / `enroute_minutes` /
+`fuel_hours` / `fuel_minutes` as filed. `route_points` is the route as
+EuroScope compiled it: each point's `name`, the `airway` from the previous
+point (empty for direct), `airway_class` (0 valid, 1 wrong direction, 2 not
+connected, 3 direct without data) and `eta` (`HHMM` UTC, omitted for points
+passed). Empty values are omitted.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,

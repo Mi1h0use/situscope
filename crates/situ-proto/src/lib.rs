@@ -277,7 +277,54 @@ pub struct FlightPlan {
     pub entry: Option<Coordination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Coordination>,
+    /// Aircraft information as filed, e.g. `H/B744/L`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aircraft_info: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub alternate: String,
+    /// Filed true airspeed; 0 when not filed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub true_airspeed_kt: i32,
+    /// Estimated and actual departure times, `HHMM` as filed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub departure_estimated: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub departure_actual: String,
+    /// Time en route and fuel on board, hours and minutes as filed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enroute_hours: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enroute_minutes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fuel_hours: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fuel_minutes: String,
+    /// The route as the source compiled it, point by point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_points: Vec<RoutePoint>,
 }
+
+/// One point of a compiled route.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct RoutePoint {
+    pub name: String,
+    /// Airway, SID or STAR from the previous point; empty for direct.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub airway: String,
+    /// How that leg matched the airway: [`AIRWAY_VALID`] and the others.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub airway_class: i32,
+    /// Estimated time over the point, `HHMM` UTC; empty when passed or
+    /// unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub eta: String,
+}
+
+/// Airway classifications, as EuroScope numbers them.
+pub const AIRWAY_VALID: i32 = 0;
+pub const AIRWAY_DIRECTION_ERROR: i32 = 1;
+pub const AIRWAY_UNCONNECTED: i32 = 2;
+pub const AIRWAY_NO_DATA_DIRECT: i32 = 3;
 
 /// A coordination point and level, as EuroScope tracks them for sector
 /// entry and exit.
@@ -370,6 +417,16 @@ impl Default for FlightPlan {
             direct_to: String::new(),
             entry: None,
             exit: None,
+            aircraft_info: String::new(),
+            alternate: String::new(),
+            true_airspeed_kt: 0,
+            departure_estimated: String::new(),
+            departure_actual: String::new(),
+            enroute_hours: String::new(),
+            enroute_minutes: String::new(),
+            fuel_hours: String::new(),
+            fuel_minutes: String::new(),
+            route_points: Vec::new(),
         }
     }
 }
@@ -448,6 +505,16 @@ pub enum ClientMessage {
     /// Breaks the link between the radar target and its flight plan.
     Uncorrelate(AircraftCommand),
     SetCommType(SetCommType),
+    /// Sets EuroScope's ground state.
+    SetGroundState(SetGroundState),
+    /// Sets or clears the clearance-received flag.
+    SetCleared(SetCleared),
+    /// Assigns a squawk.
+    SetSquawk(SetSquawk),
+    /// Sets the controller's final level (RFL).
+    SetFinalAltitude(SetClearedAltitude),
+    /// Changes flight plan fields and sends the amended plan.
+    AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
     Unknown,
 }
@@ -462,7 +529,11 @@ impl ClientMessage {
             | ClientMessage::Uncorrelate(c) => Some(c.id),
             ClientMessage::SetCommType(c) => Some(c.id),
             ClientMessage::Handoff(c) => Some(c.id),
-            ClientMessage::SetClearedAltitude(c) => Some(c.id),
+            ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => Some(c.id),
+            ClientMessage::SetGroundState(c) => Some(c.id),
+            ClientMessage::SetCleared(c) => Some(c.id),
+            ClientMessage::SetSquawk(c) => Some(c.id),
+            ClientMessage::AmendFlightPlan(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
         }
@@ -477,7 +548,13 @@ impl ClientMessage {
             | ClientMessage::Uncorrelate(c) => Some(&c.callsign),
             ClientMessage::SetCommType(c) => Some(&c.callsign),
             ClientMessage::Handoff(c) => Some(&c.callsign),
-            ClientMessage::SetClearedAltitude(c) => Some(&c.callsign),
+            ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => {
+                Some(&c.callsign)
+            }
+            ClientMessage::SetGroundState(c) => Some(&c.callsign),
+            ClientMessage::SetCleared(c) => Some(&c.callsign),
+            ClientMessage::SetSquawk(c) => Some(&c.callsign),
+            ClientMessage::AmendFlightPlan(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
         }
@@ -526,6 +603,71 @@ pub struct SetCommType {
     pub callsign: String,
     /// `v` voice, `r` receive only, `t` text.
     pub comm: String,
+}
+
+/// Ground states a display may set.
+pub const GROUND_STATES: [&str; 5] = ["NSTS", "STUP", "PUSH", "TAXI", "DEPA"];
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetGroundState {
+    pub id: u64,
+    pub callsign: String,
+    /// One of [`GROUND_STATES`]; `NSTS` is "no state".
+    pub state: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetCleared {
+    pub id: u64,
+    pub callsign: String,
+    pub cleared: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetSquawk {
+    pub id: u64,
+    pub callsign: String,
+    /// Four octal digits.
+    pub squawk: String,
+}
+
+/// Flight plan fields to change; fields left out stay as they are.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Amendment {
+    pub id: u64,
+    pub callsign: String,
+    /// `I` or `V`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aircraft_info: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_airspeed_kt: Option<i32>,
+    /// Filed cruise altitude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altitude_ft: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure_estimated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure_actual: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enroute_hours: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enroute_minutes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_hours: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel_minutes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remarks: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

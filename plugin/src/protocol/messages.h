@@ -66,6 +66,22 @@ struct FlightPlan {
     bool cleared = false;
     int assignedHeading = 0;
     std::string directTo;
+    std::string aircraftInfo;
+    std::string alternate;
+    int trueAirspeedKt = 0;
+    std::string departureEstimated;
+    std::string departureActual;
+    std::string enrouteHours;
+    std::string enrouteMinutes;
+    std::string fuelHours;
+    std::string fuelMinutes;
+    struct RoutePoint {
+        std::string name;
+        std::string airway;
+        int airwayClass = 0;
+        std::string eta;  // HHMM UTC, empty when passed or unknown
+    };
+    std::vector<RoutePoint> routePoints;
     struct Coordination {
         std::string point;
         int altitudeFt = 0;
@@ -141,13 +157,35 @@ struct Command {
         SetScratchpad,
         Uncorrelate,
         SetCommType,
+        SetGroundState,
+        SetCleared,
+        SetSquawk,
+        SetFinalAltitude,
+        AmendFlightPlan,
     };
     Kind kind = Kind::Select;
     std::uint64_t id = 0;
     std::string callsign;
     std::string to;       // HandoffInitiate
     int altitudeFt = 0;   // SetClearedAltitude
-    std::string text;     // SetScratchpad; SetCommType: v, r or t
+    std::string text;     // SetScratchpad; SetCommType: v, r or t;
+                          // SetGroundState; SetSquawk
+    bool cleared = false; // SetCleared
+    // AmendFlightPlan: only the fields present in the command are changed.
+    struct Amendment {
+        bool hasRules = false, hasAircraftInfo = false, hasOrigin = false,
+             hasDestination = false, hasAlternate = false, hasTas = false,
+             hasAltitude = false, hasDepartureEstimated = false,
+             hasDepartureActual = false, hasEnrouteHours = false,
+             hasEnrouteMinutes = false, hasFuelHours = false, hasFuelMinutes = false,
+             hasRoute = false, hasRemarks = false;
+        std::string rules, aircraftInfo, origin, destination, alternate;
+        int trueAirspeedKt = 0;
+        int altitudeFt = 0;
+        std::string departureEstimated, departureActual;
+        std::string enrouteHours, enrouteMinutes, fuelHours, fuelMinutes;
+        std::string route, remarks;
+    } amendment;
 };
 
 enum class ParseResult {

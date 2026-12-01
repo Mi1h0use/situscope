@@ -372,6 +372,34 @@ std::string toLine(const FlightPlan& f) {
         }
         return json + "}";
     };
+    o.optStr("aircraft_info", f.aircraftInfo).optStr("alternate", f.alternate);
+    if (f.trueAirspeedKt > 0) o.integer("true_airspeed_kt", f.trueAirspeedKt);
+    o.optStr("departure_estimated", f.departureEstimated)
+        .optStr("departure_actual", f.departureActual)
+        .optStr("enroute_hours", f.enrouteHours)
+        .optStr("enroute_minutes", f.enrouteMinutes)
+        .optStr("fuel_hours", f.fuelHours)
+        .optStr("fuel_minutes", f.fuelMinutes);
+    if (!f.routePoints.empty()) {
+        std::string json = "[";
+        for (size_t i = 0; i < f.routePoints.size(); ++i) {
+            const FlightPlan::RoutePoint& p = f.routePoints[i];
+            if (i) json += ',';
+            json += "{\"name\":";
+            appendEscaped(json, p.name);
+            if (!p.airway.empty()) {
+                json += ",\"airway\":";
+                appendEscaped(json, p.airway);
+            }
+            if (p.airwayClass != 0) json += ",\"airway_class\":" + std::to_string(p.airwayClass);
+            if (!p.eta.empty()) {
+                json += ",\"eta\":";
+                appendEscaped(json, p.eta);
+            }
+            json += '}';
+        }
+        o.raw("route_points", json + "]");
+    }
     if (!f.entry.point.empty() || f.entry.altitudeFt > 0) o.raw("entry", coordination(f.entry));
     if (!f.exit.point.empty() || f.exit.altitudeFt > 0) o.raw("exit", coordination(f.exit));
     return o.done();
@@ -512,6 +540,80 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         }
         out.text = *comm;
         out.kind = Kind::SetCommType;
+    } else if (*type == "set_ground_state") {
+        const std::string* state = field("state");
+        static const char* const kStates[] = {"NSTS", "STUP", "PUSH", "TAXI", "DEPA"};
+        bool known = false;
+        for (const char* s : kStates) known = known || (state && *state == s);
+        if (!known) {
+            error = "unknown ground state";
+            return ParseResult::Invalid;
+        }
+        out.text = *state;
+        out.kind = Kind::SetGroundState;
+    } else if (*type == "set_cleared") {
+        const std::string* cleared = field("cleared");
+        if (!cleared || (*cleared != "true" && *cleared != "false")) {
+            error = "missing or invalid cleared";
+            return ParseResult::Invalid;
+        }
+        out.cleared = *cleared == "true";
+        out.kind = Kind::SetCleared;
+    } else if (*type == "set_squawk") {
+        const std::string* squawk = field("squawk");
+        bool octal = squawk && squawk->size() == 4;
+        for (size_t i = 0; octal && i < 4; ++i) octal = (*squawk)[i] >= '0' && (*squawk)[i] <= '7';
+        if (!octal) {
+            error = "a squawk is four octal digits";
+            return ParseResult::Invalid;
+        }
+        out.text = *squawk;
+        out.kind = Kind::SetSquawk;
+    } else if (*type == "set_final_altitude") {
+        const std::string* altitude = field("altitude_ft");
+        if (!altitude || !signedNumber(*altitude, out.altitudeFt) || out.altitudeFt <= 0) {
+            error = "missing or invalid altitude_ft";
+            return ParseResult::Invalid;
+        }
+        out.kind = Kind::SetFinalAltitude;
+    } else if (*type == "amend_flight_plan") {
+        Command::Amendment& a = out.amendment;
+        auto take = [&](const char* key, bool& has, std::string& value) {
+            if (const std::string* v = field(key)) {
+                has = true;
+                value = toLatin1(*v);
+            }
+        };
+        take("rules", a.hasRules, a.rules);
+        take("aircraft_info", a.hasAircraftInfo, a.aircraftInfo);
+        take("origin", a.hasOrigin, a.origin);
+        take("destination", a.hasDestination, a.destination);
+        take("alternate", a.hasAlternate, a.alternate);
+        take("departure_estimated", a.hasDepartureEstimated, a.departureEstimated);
+        take("departure_actual", a.hasDepartureActual, a.departureActual);
+        take("enroute_hours", a.hasEnrouteHours, a.enrouteHours);
+        take("enroute_minutes", a.hasEnrouteMinutes, a.enrouteMinutes);
+        take("fuel_hours", a.hasFuelHours, a.fuelHours);
+        take("fuel_minutes", a.hasFuelMinutes, a.fuelMinutes);
+        take("route", a.hasRoute, a.route);
+        take("remarks", a.hasRemarks, a.remarks);
+        auto number = [&](const char* key, bool& has, int& value) {
+            if (const std::string* v = field(key)) {
+                if (!signedNumber(*v, value) || value < 0) return false;
+                has = true;
+            }
+            return true;
+        };
+        if (!number("true_airspeed_kt", a.hasTas, a.trueAirspeedKt) ||
+            !number("altitude_ft", a.hasAltitude, a.altitudeFt)) {
+            error = "invalid number";
+            return ParseResult::Invalid;
+        }
+        if (a.hasRules && a.rules != "I" && a.rules != "V") {
+            error = "rules must be I or V";
+            return ParseResult::Invalid;
+        }
+        out.kind = Kind::AmendFlightPlan;
     } else if (*type == "set_scratchpad") {
         const std::string* text = field("text");
         if (text) out.text = toLatin1(*text);
