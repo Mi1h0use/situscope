@@ -597,6 +597,14 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         out.kind = *type == "set_assigned_speed" ? Kind::SetAssignedSpeed
                    : *type == "set_assigned_mach" ? Kind::SetAssignedMach
                                                   : Kind::SetAssignedHeading;
+    } else if (*type == "set_direct_to") {
+        const std::string* point = field("point");
+        if (!point || point->size() > 16) {
+            error = "missing or invalid point";
+            return ParseResult::Invalid;
+        }
+        out.text = toLatin1(*point);
+        out.kind = Kind::SetDirectTo;
     } else if (*type == "amend_flight_plan") {
         Command::Amendment& a = out.amendment;
         auto take = [&](const char* key, bool& has, std::string& value) {

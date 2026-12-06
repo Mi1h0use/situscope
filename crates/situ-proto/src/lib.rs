@@ -534,6 +534,9 @@ pub enum ClientMessage {
     SetAssignedMach(SetAssignedMach),
     /// Assigns a heading in degrees; 0 clears it.
     SetAssignedHeading(SetAssignedHeading),
+    /// Clears the aircraft direct to a point of its route; an empty point
+    /// clears the direct.
+    SetDirectTo(SetDirectTo),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -557,6 +560,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedSpeed(c) => Some(c.id),
             ClientMessage::SetAssignedMach(c) => Some(c.id),
             ClientMessage::SetAssignedHeading(c) => Some(c.id),
+            ClientMessage::SetDirectTo(c) => Some(c.id),
             ClientMessage::AmendFlightPlan(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -581,6 +585,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedSpeed(c) => Some(&c.callsign),
             ClientMessage::SetAssignedMach(c) => Some(&c.callsign),
             ClientMessage::SetAssignedHeading(c) => Some(&c.callsign),
+            ClientMessage::SetDirectTo(c) => Some(&c.callsign),
             ClientMessage::AmendFlightPlan(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -678,6 +683,13 @@ pub struct SetAssignedHeading {
     pub id: u64,
     pub callsign: String,
     pub heading: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetDirectTo {
+    pub id: u64,
+    pub callsign: String,
+    pub point: String,
 }
 
 /// Flight plan fields to change; fields left out stay as they are.

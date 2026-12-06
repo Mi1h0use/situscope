@@ -101,6 +101,11 @@ int main() {
     CHECK(situ::parseCommand(
               R"({"type":"set_assigned_heading","id":26,"callsign":"A","heading":361})", cmd,
               error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":27,"callsign":"A","point":"KANUR"})",
+                             cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetDirectTo && cmd.text == "KANUR");
+    CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":28,"callsign":"A"})", cmd, error) ==
+          ParseResult::Invalid);
     CHECK(situ::parseCommand(
               R"({"type":"amend_flight_plan","id":21,"callsign":"A","route":"KANUR T781","altitude_ft":33000,"rules":"V"})",
               cmd, error) == ParseResult::Command);

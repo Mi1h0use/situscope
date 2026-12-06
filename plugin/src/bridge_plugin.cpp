@@ -267,6 +267,10 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.GetControllerAssignedData().SetAssignedHeading(cmd.value)
                        ? ""
                        : "EuroScope refused the heading";
+        case Kind::SetDirectTo:
+            return fp.GetControllerAssignedData().SetDirectToPointName(cmd.text.c_str())
+                       ? ""
+                       : "EuroScope refused the direct";
         case Kind::AmendFlightPlan: {
             if (!tracker.empty() && !mine) return "tracked by " + tracker;
             const Command::Amendment& a = cmd.amendment;

@@ -169,6 +169,7 @@ struct Command {
         SetAssignedSpeed,
         SetAssignedMach,
         SetAssignedHeading,
+        SetDirectTo,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
@@ -177,7 +178,8 @@ struct Command {
     std::string to;       // HandoffInitiate
     int altitudeFt = 0;   // SetClearedAltitude
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
-                          // SetGroundState; SetSquawk
+                          // SetGroundState; SetSquawk; SetDirectTo: point
+                          // name, empty to clear
     bool cleared = false; // SetCleared
     int value = 0;        // SetAssignedSpeed (kt), SetAssignedMach (x100),
                           // SetAssignedHeading (degrees); 0 clears

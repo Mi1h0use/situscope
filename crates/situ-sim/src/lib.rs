@@ -277,7 +277,24 @@ impl Generator {
             let d_north = (a.lat - CENTER_LAT) * 60.0;
             let d_east = (a.lon - CENTER_LON) * 60.0 * CENTER_LAT.to_radians().cos();
             let dist = d_north.hypot(d_east);
-            if dist > self.radius_nm {
+            // A direct or an assigned heading is flown; otherwise wander.
+            let direct = usize::try_from(a.plan.route_assigned_index)
+                .ok()
+                .and_then(|i| a.plan.route_points.get(i))
+                .and_then(|p| Some((p.lat?, p.lon?)));
+            let wanted = match direct {
+                Some((lat, lon)) => {
+                    let north = (lat - a.lat) * 60.0;
+                    let east = (lon - a.lon) * 60.0 * CENTER_LAT.to_radians().cos();
+                    Some(east.atan2(north).to_degrees().rem_euclid(360.0))
+                }
+                None if a.plan.assigned_heading > 0 => Some(a.plan.assigned_heading as f64),
+                None => None,
+            };
+            if let Some(want) = wanted {
+                let diff = (want - a.track + 540.0).rem_euclid(360.0) - 180.0;
+                a.turn_rate = diff.clamp(-3.0, 3.0);
+            } else if dist > self.radius_nm {
                 // Outside the area: turn back towards the centre.
                 let home = (-d_east).atan2(-d_north).to_degrees().rem_euclid(360.0);
                 let diff = (home - a.track + 540.0).rem_euclid(360.0) - 180.0;
@@ -473,6 +490,20 @@ impl Generator {
                     Ok(())
                 } else {
                     Err("invalid heading".into())
+                }
+            }
+            ClientMessage::SetDirectTo(c) => {
+                if c.point.is_empty() {
+                    plan.direct_to.clear();
+                    plan.route_assigned_index = -1;
+                    Ok(())
+                } else if let Some(i) = plan.route_points.iter().position(|p| p.name == c.point) {
+                    plan.direct_to = c.point.clone();
+                    plan.route_assigned_index = i as i32;
+                    plan.assigned_heading = 0;
+                    Ok(())
+                } else {
+                    Err(format!("{} is not on the route", c.point))
                 }
             }
             ClientMessage::AmendFlightPlan(m) => {
@@ -784,6 +815,33 @@ pub fn read_recording(reader: impl BufRead) -> std::io::Result<Vec<Recorded>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_to_a_route_point() {
+        let mut sim = Generator::new(7, 10);
+        let a = &sim.aircraft[0];
+        let callsign = a.callsign.clone();
+        let point = a.plan.route_points[1].name.clone();
+        let direct = |point: &str| {
+            ClientMessage::SetDirectTo(situ_proto::SetDirectTo {
+                id: 1,
+                callsign: callsign.clone(),
+                point: point.into(),
+            })
+        };
+        let (result, updates) = sim.apply(&direct(&point));
+        assert_eq!(result, Ok(()));
+        let ServerMessage::FlightPlan(plan) = &updates[0] else {
+            panic!("expected a flight plan");
+        };
+        assert_eq!(
+            (plan.direct_to.as_str(), plan.route_assigned_index),
+            (point.as_str(), 1)
+        );
+        assert!(sim.apply(&direct("NOWHERE")).0.is_err());
+        sim.apply(&direct(""));
+        assert_eq!(sim.aircraft[0].plan.route_assigned_index, -1);
+    }
 
     #[test]
     fn routes_have_positions_and_a_current_leg() {
