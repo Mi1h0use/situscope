@@ -24,7 +24,7 @@ jobs:
           - { name: macos, os: macos-latest, exe: situscope }
           - { name: windows, os: windows-latest, exe: situscope.exe }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -57,7 +57,7 @@ jobs:
 
       - name: Build release
         run: cargo build --release -p situ-app -p situ-sim
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: situscope-${{ matrix.name }}
           path: |
@@ -69,7 +69,7 @@ jobs:
     name: EuroScope plugin (Win32)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: cmake -S plugin -B plugin/build/win32 -A Win32
       - name: Build
@@ -82,7 +82,7 @@ jobs:
         if: hashFiles('plugin/third_party/euroscope/EuroScopePlugIn.h') != ''
         shell: bash
         run: test -f plugin/build/win32/Release/SituscopeBridge.dll
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SituscopeBridge
           path: plugin/build/win32/Release/SituscopeBridge.dll
