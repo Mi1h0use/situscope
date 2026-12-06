@@ -1,7 +1,8 @@
 //! Reader for EuroScope sector extension files (`.ese`).
 //!
-//! Only the `[FREETEXT]` section is read so far: the labels a display can
-//! place on the map, such as gate numbers and taxiway names.
+//! Read so far: `[FREETEXT]`, the labels a display can place on the map
+//! such as gate numbers and taxiway names, and `[SIDSSTARS]`, the
+//! procedures each runway offers.
 
 use std::path::Path;
 
@@ -16,9 +17,45 @@ pub struct FreeText {
     pub pos: LatLon,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedureKind {
+    Sid,
+    Star,
+}
+
+/// A SID or STAR for one runway of an airport.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Procedure {
+    pub kind: ProcedureKind,
+    pub airport: String,
+    pub runway: String,
+    pub name: String,
+    /// The fixes it goes through, in order.
+    pub route: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EseData {
     pub free_text: Vec<FreeText>,
+    pub procedures: Vec<Procedure>,
+}
+
+impl EseData {
+    /// SIDs or STARs of `airport`, for `runway` when it is not empty, in
+    /// file order without repeats.
+    pub fn procedures(&self, kind: ProcedureKind, airport: &str, runway: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for p in &self.procedures {
+            if p.kind == kind
+                && p.airport == airport
+                && (runway.is_empty() || p.runway == runway)
+                && !names.contains(&p.name.as_str())
+            {
+                names.push(&p.name);
+            }
+        }
+        names
+    }
 }
 
 impl EseData {
@@ -29,6 +66,7 @@ impl EseData {
     pub fn parse(text: &str) -> Self {
         let mut out = EseData::default();
         let mut in_free_text = false;
+        let mut in_procedures = false;
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(';') {
@@ -36,6 +74,30 @@ impl EseData {
             }
             if line.starts_with('[') {
                 in_free_text = line.eq_ignore_ascii_case("[FREETEXT]");
+                in_procedures = line.eq_ignore_ascii_case("[SIDSSTARS]");
+                continue;
+            }
+            if in_procedures {
+                // SID|STAR:AIRPORT:RUNWAY:NAME:FIX FIX ...
+                let fields: Vec<&str> = line.splitn(5, ':').map(str::trim).collect();
+                let kind = match fields.first().map(|k| k.to_ascii_uppercase()).as_deref() {
+                    Some("SID") => ProcedureKind::Sid,
+                    Some("STAR") => ProcedureKind::Star,
+                    _ => continue,
+                };
+                if fields.len() < 4 || fields[3].is_empty() {
+                    continue;
+                }
+                out.procedures.push(Procedure {
+                    kind,
+                    airport: fields[1].to_owned(),
+                    runway: fields[2].to_owned(),
+                    name: fields[3].to_owned(),
+                    route: fields
+                        .get(4)
+                        .map(|r| r.split_whitespace().map(str::to_owned).collect())
+                        .unwrap_or_default(),
+                });
                 continue;
             }
             if !in_free_text {
@@ -79,5 +141,27 @@ mod tests {
         assert_eq!(ese.free_text[0].text, "11B");
         assert_eq!(ese.free_text[1].text, "41<37:x");
         assert_eq!(ese.free_text[1].pos, LatLon::new(45.5, -73.5));
+        assert_eq!(ese.procedures.len(), 1);
+    }
+
+    #[test]
+    fn sids_and_stars() {
+        let ese = EseData::parse(
+            "[SIDSSTARS]
+             SID:CYUL:24L:CYUL5:
+             SID:CYUL:24R:CYUL5:
+             SID:CYUL:24L:OMBRE2:OMBRE
+             STAR:CYUL:24L:BOXUM5:BOXUM ESKOP
+             STAR:CYOW:25:ALDEP1:ALDEP
+             SID:CYUL
+",
+        );
+        assert_eq!(ese.procedures.len(), 5);
+        assert_eq!(ese.procedures[3].route, ["BOXUM", "ESKOP"]);
+        let sids = |runway| ese.procedures(ProcedureKind::Sid, "CYUL", runway);
+        assert_eq!(sids("24L"), ["CYUL5", "OMBRE2"]);
+        assert_eq!(sids("24R"), ["CYUL5"]);
+        assert_eq!(sids(""), ["CYUL5", "OMBRE2"]);
+        assert_eq!(ese.procedures(ProcedureKind::Star, "CYUL", ""), ["BOXUM5"]);
     }
 }
