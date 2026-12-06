@@ -277,6 +277,14 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.InitiateCoordination(cmd.to.c_str(), cmd.text.c_str(), cmd.altitudeFt)
                        ? ""
                        : "cannot coordinate with " + cmd.to;
+        case Kind::SetStripAnnotation:
+            return fp.GetControllerAssignedData().SetFlightStripAnnotation(cmd.value,
+                                                                          cmd.text.c_str())
+                       ? ""
+                       : "EuroScope refused the annotation";
+        case Kind::PushStrip:
+            fp.PushFlightStrip(cmd.to.c_str());
+            return "";
         case Kind::AcceptCoordination:
             fp.AcceptCoordination();
             return "";
@@ -400,6 +408,9 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.clearedAltitudeFt = assigned.GetClearedAltitude();
     f.assignedSquawk = text(assigned.GetSquawk());
     f.scratchpad = text(assigned.GetScratchPadString());
+    for (int i = 0; i < 9; ++i) f.stripAnnotations.push_back(text(assigned.GetFlightStripAnnotation(i)));
+    while (!f.stripAnnotations.empty() && f.stripAnnotations.back().empty())
+        f.stripAnnotations.pop_back();
     f.assignedSpeedKt = assigned.GetAssignedSpeed();
     // The SDK says "x100" but gives 750 as its example for M.75; no
     // aircraft here flies M1.0, so a three-digit value is thousandths.

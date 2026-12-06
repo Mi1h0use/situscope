@@ -123,6 +123,16 @@ int main() {
     CHECK(situ::parseCommand(R"({"type":"refuse_coordination","id":34,"callsign":"A"})", cmd,
                              error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::RefuseCoordination);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_strip_annotation","id":35,"callsign":"A","index":0,"text":"PO TFC"})",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetStripAnnotation && cmd.value == 0 && cmd.text == "PO TFC");
+    CHECK(situ::parseCommand(
+              R"({"type":"set_strip_annotation","id":36,"callsign":"A","index":9,"text":""})", cmd,
+              error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"push_strip","id":37,"callsign":"A","to":"TOR_CTR"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::PushStrip && cmd.to == "TOR_CTR");
     CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":28,"callsign":"A"})", cmd, error) ==
           ParseResult::Invalid);
     CHECK(situ::parseCommand(

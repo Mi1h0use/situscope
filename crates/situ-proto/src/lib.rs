@@ -310,6 +310,10 @@ pub struct FlightPlan {
     /// when none.
     #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
     pub route_assigned_index: i32,
+    /// EuroScope's flight strip annotations 0 to 8, without the trailing
+    /// empty ones. VATCANSitu's point outs travel in the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strip_annotations: Vec<String>,
 }
 
 /// One point of a compiled route.
@@ -442,6 +446,7 @@ impl Default for FlightPlan {
             route_points: Vec::new(),
             route_calculated_index: -1,
             route_assigned_index: -1,
+            strip_annotations: Vec::new(),
         }
     }
 }
@@ -549,6 +554,10 @@ pub enum ClientMessage {
     AcceptCoordination(AircraftCommand),
     /// Refuses it.
     RefuseCoordination(AircraftCommand),
+    /// Sets one of the flight strip annotations.
+    SetStripAnnotation(SetStripAnnotation),
+    /// Sends the flight strip to another controller.
+    PushStrip(PushStrip),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -566,6 +575,8 @@ impl ClientMessage {
             | ClientMessage::AcceptCoordination(c)
             | ClientMessage::RefuseCoordination(c) => Some(c.id),
             ClientMessage::Coordinate(c) => Some(c.id),
+            ClientMessage::SetStripAnnotation(c) => Some(c.id),
+            ClientMessage::PushStrip(c) => Some(c.id),
             ClientMessage::SetCommType(c) => Some(c.id),
             ClientMessage::Handoff(c) => Some(c.id),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => Some(c.id),
@@ -593,6 +604,8 @@ impl ClientMessage {
             | ClientMessage::AcceptCoordination(c)
             | ClientMessage::RefuseCoordination(c) => Some(&c.callsign),
             ClientMessage::Coordinate(c) => Some(&c.callsign),
+            ClientMessage::SetStripAnnotation(c) => Some(&c.callsign),
+            ClientMessage::PushStrip(c) => Some(&c.callsign),
             ClientMessage::SetCommType(c) => Some(&c.callsign),
             ClientMessage::Handoff(c) => Some(&c.callsign),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => {
@@ -732,6 +745,23 @@ pub struct Coordinate {
     /// 0 to coordinate the point only.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub altitude_ft: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetStripAnnotation {
+    pub id: u64,
+    pub callsign: String,
+    /// 0 to 8.
+    pub index: u8,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PushStrip {
+    pub id: u64,
+    pub callsign: String,
+    /// The controller, by callsign.
+    pub to: String,
 }
 
 /// Flight plan fields to change; fields left out stay as they are.

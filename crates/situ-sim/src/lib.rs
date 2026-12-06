@@ -497,6 +497,29 @@ impl Generator {
                     Err("no coordination asked of you".into())
                 }
             }
+            ClientMessage::SetStripAnnotation(c) => {
+                let i = usize::from(c.index);
+                if i > 8 {
+                    Err("annotations go from 0 to 8".into())
+                } else {
+                    if plan.strip_annotations.len() <= i {
+                        plan.strip_annotations.resize(i + 1, String::new());
+                    }
+                    plan.strip_annotations[i] = c.text.clone();
+                    while plan.strip_annotations.last().is_some_and(String::is_empty) {
+                        plan.strip_annotations.pop();
+                    }
+                    Ok(())
+                }
+            }
+            // The strip goes nowhere the display can see.
+            ClientMessage::PushStrip(c) => {
+                if c.to == NEIGHBOUR {
+                    Ok(())
+                } else {
+                    Err(format!("{} is not online", c.to))
+                }
+            }
             // Simulated targets only ever match their own flight plan.
             ClientMessage::Correlate(c) => {
                 if c.target.is_empty() || c.target == c.callsign {
@@ -914,6 +937,25 @@ mod tests {
                 situ_proto::COORDINATION_ACCEPTED
             )
         );
+    }
+
+    #[test]
+    fn strip_annotations_keep_their_index() {
+        let mut sim = Generator::new(7, 10);
+        let callsign = sim.aircraft[0].callsign.clone();
+        let annotate = |index: u8, text: &str| {
+            ClientMessage::SetStripAnnotation(situ_proto::SetStripAnnotation {
+                id: 1,
+                callsign: callsign.clone(),
+                index,
+                text: text.into(),
+            })
+        };
+        assert_eq!(sim.apply(&annotate(2, "R")).0, Ok(()));
+        assert_eq!(sim.aircraft[0].plan.strip_annotations, ["", "", "R"]);
+        assert_eq!(sim.apply(&annotate(2, "")).0, Ok(()));
+        assert!(sim.aircraft[0].plan.strip_annotations.is_empty());
+        assert!(sim.apply(&annotate(9, "X")).0.is_err());
     }
 
     #[test]

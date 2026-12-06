@@ -106,6 +106,7 @@ fn parses_messages_written_by_the_bridge() {
     );
     assert_eq!(f.route_points[0].lat, None);
     assert_eq!((f.route_calculated_index, f.route_assigned_index), (0, 1));
+    assert_eq!(f.strip_annotations, ["PO TFC", "", "R"]);
     assert!(f.entry.is_none());
     assert_eq!(f.distance_to_destination_nm, 271.5);
 

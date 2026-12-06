@@ -56,6 +56,8 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"coordinate","id":20,"callsign":"ACA123","to":"TOR_CTR","point":"KANUR","altitude_ft":24000}
 {"type":"accept_coordination","id":21,"callsign":"ACA123"}
 {"type":"refuse_coordination","id":22,"callsign":"ACA123"}
+{"type":"set_strip_annotation","id":23,"callsign":"ACA123","index":0,"text":"PO TFC"}
+{"type":"push_strip","id":24,"callsign":"ACA123","to":"TOR_CTR"}
 {"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
@@ -76,7 +78,10 @@ radar target named by `target` (the flight plan's own callsign when left
 out). `coordinate` asks controller `to` to agree an entry or exit
 `point` and, unless `altitude_ft` is left out, a level; the answer shows up
 in the flight plan's `entry` / `exit` states. `accept_coordination` and
-`refuse_coordination` answer a request made to me.
+`refuse_coordination` answer a request made to me. `set_strip_annotation`
+sets flight strip annotation `index` (0 to 8) and `push_strip` sends the
+strip to controller `to`; VATCANSitu's point out is annotation 0 set to
+`PO <message>`, then a push.
 `amend_flight_plan` changes only the fields it carries (`rules`,
 `aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
 `altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,
@@ -164,7 +169,8 @@ connected, 3 direct without data), `eta` (`HHMM` UTC, omitted for points
 passed) and `lat` / `lon` when known. `route_calculated_index` is the point
 where the leg the aircraft is flying starts, and `route_assigned_index` the
 point it was cleared direct to; both are omitted when unknown or none.
-Empty values are omitted.
+`strip_annotations` lists annotations 0 to 8 without the trailing empty
+ones. Empty values are omitted.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,

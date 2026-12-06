@@ -331,6 +331,7 @@ std::string toLine(const FlightPlan& f) {
         .optStr("capabilities", f.capabilities)
         .optStr("comm_type", f.commType)
         .optStr("remarks", f.remarks);
+    if (!f.stripAnnotations.empty()) o.strList("strip_annotations", f.stripAnnotations);
     if (f.assignedSpeedKt > 0) o.integer("assigned_speed_kt", f.assignedSpeedKt);
     if (f.assignedMach > 0) o.integer("assigned_mach", f.assignedMach);
     if (f.sectorEntryMinutes >= 0) o.integer("sector_entry_minutes", f.sectorEntryMinutes);
@@ -613,6 +614,23 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         out.to = toLatin1(*to);
         out.text = toLatin1(*point);
         out.kind = Kind::Coordinate;
+    } else if (*type == "set_strip_annotation") {
+        const std::string* index = field("index");
+        const std::string* text = field("text");
+        if (!index || !signedNumber(*index, out.value) || out.value < 0 || out.value > 8 || !text) {
+            error = "missing or invalid index or text";
+            return ParseResult::Invalid;
+        }
+        out.text = toLatin1(*text);
+        out.kind = Kind::SetStripAnnotation;
+    } else if (*type == "push_strip") {
+        const std::string* to = field("to");
+        if (!to || to->empty()) {
+            error = "missing to";
+            return ParseResult::Invalid;
+        }
+        out.to = toLatin1(*to);
+        out.kind = Kind::PushStrip;
     } else if (*type == "accept_coordination") {
         out.kind = Kind::AcceptCoordination;
     } else if (*type == "refuse_coordination") {

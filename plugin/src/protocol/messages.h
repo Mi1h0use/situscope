@@ -87,6 +87,7 @@ struct FlightPlan {
     std::vector<RoutePoint> routePoints;
     int routeCalculatedIndex = -1;  // start of the leg the aircraft is on
     int routeAssignedIndex = -1;    // the direct-to point
+    std::vector<std::string> stripAnnotations;  // 0-8, trailing empty ones dropped
     struct Coordination {
         std::string point;
         int altitudeFt = 0;
@@ -175,19 +176,22 @@ struct Command {
         Coordinate,
         AcceptCoordination,
         RefuseCoordination,
+        SetStripAnnotation,
+        PushStrip,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
     std::uint64_t id = 0;
     std::string callsign;
-    std::string to;       // HandoffInitiate; Correlate: the radar target
+    std::string to;       // HandoffInitiate, PushStrip; Correlate: the radar target
                           // callsign, empty for the flight plan's own
     int altitudeFt = 0;   // SetClearedAltitude; Coordinate (0 for the point only)
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
                           // SetGroundState; SetSquawk; SetDirectTo, Coordinate: point
                           // name, empty to clear
     bool cleared = false; // SetCleared
-    int value = 0;        // SetAssignedSpeed (kt), SetAssignedMach (x100),
+    int value = 0;        // SetStripAnnotation: index 0-8;
+                          // SetAssignedSpeed (kt), SetAssignedMach (x100),
                           // SetAssignedHeading (degrees); 0 clears
     // AmendFlightPlan: only the fields present in the command are changed.
     struct Amendment {

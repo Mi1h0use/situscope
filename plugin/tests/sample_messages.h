@@ -86,6 +86,7 @@ inline std::vector<Sample> sampleMessages() {
     plan.routePoints[1].lon = -75.5;
     plan.routeCalculatedIndex = 0;
     plan.routeAssignedIndex = 1;
+    plan.stripAnnotations = {"PO TFC", "", "R"};
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";
