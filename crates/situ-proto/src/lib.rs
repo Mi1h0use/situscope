@@ -513,6 +513,12 @@ pub enum ClientMessage {
     SetSquawk(SetSquawk),
     /// Sets the controller's final level (RFL).
     SetFinalAltitude(SetClearedAltitude),
+    /// Assigns a speed in knots; 0 clears it.
+    SetAssignedSpeed(SetAssignedSpeed),
+    /// Assigns a Mach number times 100; 0 clears it.
+    SetAssignedMach(SetAssignedMach),
+    /// Assigns a heading in degrees; 0 clears it.
+    SetAssignedHeading(SetAssignedHeading),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -533,6 +539,9 @@ impl ClientMessage {
             ClientMessage::SetGroundState(c) => Some(c.id),
             ClientMessage::SetCleared(c) => Some(c.id),
             ClientMessage::SetSquawk(c) => Some(c.id),
+            ClientMessage::SetAssignedSpeed(c) => Some(c.id),
+            ClientMessage::SetAssignedMach(c) => Some(c.id),
+            ClientMessage::SetAssignedHeading(c) => Some(c.id),
             ClientMessage::AmendFlightPlan(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -554,6 +563,9 @@ impl ClientMessage {
             ClientMessage::SetGroundState(c) => Some(&c.callsign),
             ClientMessage::SetCleared(c) => Some(&c.callsign),
             ClientMessage::SetSquawk(c) => Some(&c.callsign),
+            ClientMessage::SetAssignedSpeed(c) => Some(&c.callsign),
+            ClientMessage::SetAssignedMach(c) => Some(&c.callsign),
+            ClientMessage::SetAssignedHeading(c) => Some(&c.callsign),
             ClientMessage::AmendFlightPlan(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -629,6 +641,28 @@ pub struct SetSquawk {
     pub callsign: String,
     /// Four octal digits.
     pub squawk: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetAssignedSpeed {
+    pub id: u64,
+    pub callsign: String,
+    pub speed_kt: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetAssignedMach {
+    pub id: u64,
+    pub callsign: String,
+    /// Times 100.
+    pub mach: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetAssignedHeading {
+    pub id: u64,
+    pub callsign: String,
+    pub heading: i32,
 }
 
 /// Flight plan fields to change; fields left out stay as they are.

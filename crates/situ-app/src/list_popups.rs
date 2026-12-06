@@ -33,6 +33,12 @@ pub enum Choice {
     Comm(char),
     /// One of [`situ_proto::GROUND_STATES`].
     GroundState(&'static str),
+    /// Knots; 0 clears.
+    AssignedSpeed(i32),
+    /// Mach times 100; 0 clears.
+    AssignedMach(i32),
+    /// Degrees; 0 clears.
+    AssignedHeading(i32),
 }
 
 /// The List Size popup, in EuroScope's order.
@@ -208,6 +214,96 @@ pub fn ground_status(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupActio
     ))
 }
 
+/// A "--" entry that clears, then `values`, opened on `current` or the
+/// nearest value below it.
+fn assigned(
+    track: &Track,
+    values: Vec<i32>,
+    current: i32,
+    label: impl Fn(i32) -> String,
+    choice: fn(i32) -> Choice,
+    at: (i32, i32),
+) -> (Popup, PopupAction) {
+    let mut all = vec![0];
+    all.extend(values);
+    let entries = all
+        .iter()
+        .map(|v| match v {
+            0 => Entry::new("--"),
+            v => Entry::new(label(*v)),
+        })
+        .collect();
+    let mut popup = Popup::new(&track.callsign, entries, at);
+    popup.max_rows = 15;
+    let row = if current <= 0 {
+        0
+    } else {
+        all.iter()
+            .skip(1)
+            .position(|v| *v <= current)
+            .map_or(all.len() - 1, |i| i + 1)
+    };
+    popup.hover = Some(row);
+    popup.reveal(row);
+    let choices = all.into_iter().map(choice).collect();
+    (
+        popup,
+        PopupAction::Aircraft(track.callsign.clone(), choices),
+    )
+}
+
+/// Assigned speed: 400 down to 100 knots in tens.
+pub fn assigned_speed(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupAction)> {
+    let plan = track.flight_plan.as_ref()?;
+    let current = if plan.assigned_speed_kt > 0 {
+        plan.assigned_speed_kt
+    } else {
+        track.target.as_ref().map_or(0, |t| t.ground_speed_kt)
+    };
+    Some(assigned(
+        track,
+        (10..=40).rev().map(|n| n * 10).collect(),
+        current,
+        |v| v.to_string(),
+        Choice::AssignedSpeed,
+        at,
+    ))
+}
+
+/// Assigned Mach: .95 down to .50.
+pub fn assigned_mach(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupAction)> {
+    let plan = track.flight_plan.as_ref()?;
+    Some(assigned(
+        track,
+        (50..=95).rev().collect(),
+        plan.assigned_mach,
+        |v| format!(".{v:02}"),
+        Choice::AssignedMach,
+        at,
+    ))
+}
+
+/// Assigned heading: 360 down to 005 in fives.
+pub fn assigned_heading(track: &Track, at: (i32, i32)) -> Option<(Popup, PopupAction)> {
+    let plan = track.flight_plan.as_ref()?;
+    let current = if plan.assigned_heading > 0 {
+        plan.assigned_heading
+    } else {
+        track
+            .target
+            .as_ref()
+            .map_or(0, |t| t.track_deg.round() as i32)
+    };
+    Some(assigned(
+        track,
+        (1..=72).rev().map(|n| n * 5).collect(),
+        current,
+        |v| format!("{v:03}"),
+        Choice::AssignedHeading,
+        at,
+    ))
+}
+
 /// Voice, receive only or text only.
 pub fn comm_type(callsign: &str, at: (i32, i32)) -> (Popup, PopupAction) {
     let options = [('v', "Voice"), ('r', "Receive only"), ('t', "Text only")];
@@ -232,6 +328,32 @@ mod tests {
         assert_eq!(popup.entries[8].label, "fix 6");
         assert_eq!(popup.hover, Some(8));
         assert!(matches!(action, PopupAction::ListSize(0, ref s) if s[8] == ListSize::Fixed(6)));
+    }
+
+    #[test]
+    fn assigned_popups_open_on_the_current_value() {
+        let track = Track {
+            callsign: "ACA1".into(),
+            flight_plan: Some(situ_proto::FlightPlan {
+                assigned_mach: 78,
+                ..Default::default()
+            }),
+            target: Some(situ_proto::Target {
+                ground_speed_kt: 287,
+                track_deg: 92.0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let label =
+            |(popup, _): (Popup, PopupAction)| popup.entries[popup.hover.unwrap()].label.clone();
+        assert_eq!(label(assigned_speed(&track, (0, 0)).unwrap()), "280");
+        assert_eq!(label(assigned_mach(&track, (0, 0)).unwrap()), ".78");
+        assert_eq!(label(assigned_heading(&track, (0, 0)).unwrap()), "090");
+        let (_, action) = assigned_heading(&track, (0, 0)).unwrap();
+        assert!(
+            matches!(action, PopupAction::Aircraft(_, ref c) if c[0] == Choice::AssignedHeading(0))
+        );
     }
 
     #[test]

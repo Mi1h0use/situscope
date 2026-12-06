@@ -576,6 +576,20 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
             return ParseResult::Invalid;
         }
         out.kind = Kind::SetFinalAltitude;
+    } else if (*type == "set_assigned_speed" || *type == "set_assigned_mach" ||
+               *type == "set_assigned_heading") {
+        const char* key = *type == "set_assigned_speed" ? "speed_kt"
+                          : *type == "set_assigned_mach" ? "mach"
+                                                         : "heading";
+        const int max = *type == "set_assigned_heading" ? 360 : 999;
+        const std::string* value = field(key);
+        if (!value || !signedNumber(*value, out.value) || out.value < 0 || out.value > max) {
+            error = std::string("missing or invalid ") + key;
+            return ParseResult::Invalid;
+        }
+        out.kind = *type == "set_assigned_speed" ? Kind::SetAssignedSpeed
+                   : *type == "set_assigned_mach" ? Kind::SetAssignedMach
+                                                  : Kind::SetAssignedHeading;
     } else if (*type == "amend_flight_plan") {
         Command::Amendment& a = out.amendment;
         auto take = [&](const char* key, bool& has, std::string& value) {

@@ -161,6 +161,9 @@ struct Command {
         SetCleared,
         SetSquawk,
         SetFinalAltitude,
+        SetAssignedSpeed,
+        SetAssignedMach,
+        SetAssignedHeading,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
@@ -171,6 +174,8 @@ struct Command {
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
                           // SetGroundState; SetSquawk
     bool cleared = false; // SetCleared
+    int value = 0;        // SetAssignedSpeed (kt), SetAssignedMach (x100),
+                          // SetAssignedHeading (degrees); 0 clears
     // AmendFlightPlan: only the fields present in the command are changed.
     struct Amendment {
         bool hasRules = false, hasAircraftInfo = false, hasOrigin = false,

@@ -545,7 +545,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|p| !p.tracking_controller.is_empty());
         // EuroScope offers these only when nobody else tracks the aircraft.
-        if tracked_by_other && matches!(function, 11 | 29 | 32) {
+        if tracked_by_other && matches!(function, 11 | 12 | 14 | 15 | 29 | 32) {
             return;
         }
         let cleared = track.flight_plan.as_ref().is_some_and(|p| p.cleared);
@@ -556,6 +556,9 @@ impl App {
             }
             8 => list_popups::handoff(track, &self.store, tracked_by_me, at),
             11 => list_popups::temp_altitude(track, at),
+            12 => list_popups::assigned_speed(track, at),
+            14 => list_popups::assigned_heading(track, at),
+            15 => list_popups::assigned_mach(track, at),
             27 => {
                 let callsign = callsign.to_owned();
                 self.command(|id| {
@@ -730,6 +733,36 @@ impl App {
                         id,
                         callsign,
                         state: state.to_owned(),
+                    })
+                })
+            }
+            Choice::AssignedSpeed(speed_kt) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetAssignedSpeed(situ_proto::SetAssignedSpeed {
+                        id,
+                        callsign,
+                        speed_kt,
+                    })
+                })
+            }
+            Choice::AssignedMach(mach) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetAssignedMach(situ_proto::SetAssignedMach {
+                        id,
+                        callsign,
+                        mach,
+                    })
+                })
+            }
+            Choice::AssignedHeading(heading) => {
+                let callsign = cs.clone();
+                self.command(|id| {
+                    ClientMessage::SetAssignedHeading(situ_proto::SetAssignedHeading {
+                        id,
+                        callsign,
+                        heading,
                     })
                 })
             }
@@ -1088,6 +1121,18 @@ impl App {
                     self.popup = list_popups::temp_altitude(track, (xi, yi));
                 }
             }
+            // Ground speed: left assigns a speed, right a Mach number;
+            // right on the destination assigns a heading.
+            (_, Part::GroundSpeed | Part::AssignedSpeed) | (1, Part::Destination) => {
+                self.select(&cs);
+                if let Some(track) = self.store.track(&cs) {
+                    self.popup = match (button, hit.part) {
+                        (1, Part::Destination) => list_popups::assigned_heading(track, (xi, yi)),
+                        (0, _) => list_popups::assigned_speed(track, (xi, yi)),
+                        _ => list_popups::assigned_mach(track, (xi, yi)),
+                    };
+                }
+            }
             (1, Part::AircraftType) => {
                 self.select(&cs);
                 self.open_fp = Some(cs);
@@ -1212,6 +1257,12 @@ impl App {
     /// VATCANSitu's function keys: F3 toggles PTL All, F9 toggles ALL.
     fn function_key(&mut self, n: i32) {
         match n {
+            // Escape closes an open popup or tag menu.
+            0 => {
+                if self.popup.take().is_none() && self.menu.take().is_none() {
+                    return;
+                }
+            }
             3 => self.situ.ptl_all = !self.situ.ptl_all,
             9 => self.situ.all = !self.situ.all,
             _ => return,

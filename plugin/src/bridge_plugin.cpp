@@ -255,6 +255,18 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.GetControllerAssignedData().SetFinalAltitude(cmd.altitudeFt)
                        ? ""
                        : "EuroScope refused the level";
+        case Kind::SetAssignedSpeed:
+            return fp.GetControllerAssignedData().SetAssignedSpeed(cmd.value)
+                       ? ""
+                       : "EuroScope refused the speed";
+        case Kind::SetAssignedMach:
+            return fp.GetControllerAssignedData().SetAssignedMach(cmd.value)
+                       ? ""
+                       : "EuroScope refused the Mach number";
+        case Kind::SetAssignedHeading:
+            return fp.GetControllerAssignedData().SetAssignedHeading(cmd.value)
+                       ? ""
+                       : "EuroScope refused the heading";
         case Kind::AmendFlightPlan: {
             if (!tracker.empty() && !mine) return "tracked by " + tracker;
             const Command::Amendment& a = cmd.amendment;

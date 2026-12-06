@@ -450,6 +450,28 @@ impl Generator {
                     Ok(())
                 }
             }
+            ClientMessage::SetAssignedSpeed(c) => {
+                plan.assigned_speed_kt = c.speed_kt.max(0);
+                if c.speed_kt > 0 {
+                    plan.assigned_mach = 0;
+                }
+                Ok(())
+            }
+            ClientMessage::SetAssignedMach(c) => {
+                plan.assigned_mach = c.mach.max(0);
+                if c.mach > 0 {
+                    plan.assigned_speed_kt = 0;
+                }
+                Ok(())
+            }
+            ClientMessage::SetAssignedHeading(c) => {
+                if (0..=360).contains(&c.heading) {
+                    plan.assigned_heading = c.heading;
+                    Ok(())
+                } else {
+                    Err("invalid heading".into())
+                }
+            }
             ClientMessage::AmendFlightPlan(m) => {
                 let set = |field: &mut String, v: &Option<String>| {
                     if let Some(v) = v {

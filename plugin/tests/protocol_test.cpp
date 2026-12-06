@@ -88,6 +88,20 @@ int main() {
               error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::SetFinalAltitude && cmd.altitudeFt == 35000);
     CHECK(situ::parseCommand(
+              R"({"type":"set_assigned_speed","id":23,"callsign":"A","speed_kt":250})", cmd,
+              error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetAssignedSpeed && cmd.value == 250);
+    CHECK(situ::parseCommand(R"({"type":"set_assigned_mach","id":24,"callsign":"A","mach":78})",
+                             cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetAssignedMach && cmd.value == 78);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_assigned_heading","id":25,"callsign":"A","heading":0})", cmd,
+              error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetAssignedHeading && cmd.value == 0);
+    CHECK(situ::parseCommand(
+              R"({"type":"set_assigned_heading","id":26,"callsign":"A","heading":361})", cmd,
+              error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(
               R"({"type":"amend_flight_plan","id":21,"callsign":"A","route":"KANUR T781","altitude_ft":33000,"rules":"V"})",
               cmd, error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::AmendFlightPlan && cmd.amendment.hasRoute &&

@@ -48,6 +48,9 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"set_cleared","id":12,"callsign":"ACA123","cleared":true}
 {"type":"set_squawk","id":13,"callsign":"ACA123","squawk":"2371"}
 {"type":"set_final_altitude","id":14,"callsign":"ACA123","altitude_ft":35000}
+{"type":"set_assigned_speed","id":15,"callsign":"ACA123","speed_kt":250}
+{"type":"set_assigned_mach","id":16,"callsign":"ACA123","mach":78}
+{"type":"set_assigned_heading","id":17,"callsign":"ACA123","heading":270}
 {"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
@@ -60,6 +63,8 @@ below; 0 clears it. An empty `text` clears the scratchpad.
 `DEPA`; it and `set_cleared` go through EuroScope's scratch pad codes, and
 the scratch pad text is put back afterwards. `set_squawk` takes four octal
 digits. `set_final_altitude` sets the controller's final level (RFL).
+`set_assigned_speed` (knots), `set_assigned_mach` (Mach times 100) and
+`set_assigned_heading` (degrees) set the controller-assigned values; 0 clears.
 `amend_flight_plan` changes only the fields it carries (`rules`,
 `aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
 `altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,
