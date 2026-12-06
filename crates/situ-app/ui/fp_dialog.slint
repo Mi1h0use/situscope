@@ -1,8 +1,9 @@
 // EuroScope's flight plan setting dialog: the main flight plan fields, the
 // route as EuroScope compiled it, and buttons that act at once (squawk,
-// temporary altitude, RFL) next to OK and Cancel.
+// temporary altitude, RFL) next to OK and Cancel. Laid out like EuroScope
+// 3.2's dialog: compact boxes, right-aligned labels, buttons down the right.
 
-import { Button, LineEdit, TextEdit, StandardTableView, Palette } from "std-widgets.slint";
+import { TextEdit, StandardTableView, Palette } from "std-widgets.slint";
 
 // The field values, as text.
 export struct FpFields {
@@ -26,26 +27,77 @@ export struct FpFields {
     remarks: string,
 }
 
+// A one-line edit box.
+component Box inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> read-only;
+    in property <TextHorizontalAlignment> align: left;
+    width: 72px;
+    height: 21px;
+    clip: true;
+    border-width: 1px;
+    border-color: input.has-focus ? Palette.accent-background : Palette.border;
+    background: root.read-only ? Palette.alternate-background : Palette.control-background;
+    input := TextInput {
+        x: 3px;
+        width: parent.width - 6px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: root.align;
+        single-line: true;
+        read-only: root.read-only;
+        text <=> root.text;
+        color: Palette.control-foreground;
+        selection-background-color: Palette.selection-background;
+        selection-foreground-color: Palette.selection-foreground;
+    }
+}
+
+component DialogButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 74px;
+    height: 21px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: Palette.border;
+    background: !root.enabled ? Palette.alternate-background
+        : touch.pressed ? Palette.selection-background
+        : touch.has-hover ? Palette.control-background.brighter(25%)
+        : Palette.control-background;
+    Text {
+        text: root.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.enabled ? Palette.control-foreground : Palette.foreground.transparentize(60%);
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Radio inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
     callback clicked();
-    min-height: 20px;
+    height: 21px;
     HorizontalLayout {
-        spacing: 5px;
+        spacing: 4px;
         Rectangle {
-            width: 13px;
-            height: 13px;
+            width: 12px;
+            height: 12px;
             y: (parent.height - self.height) / 2;
-            border-radius: 6.5px;
+            border-radius: 6px;
             border-width: 1px;
             border-color: Palette.border;
             background: Palette.control-background;
             Rectangle {
                 visible: root.checked;
-                width: 5px;
-                height: 5px;
-                border-radius: 2.5px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
                 background: Palette.foreground;
             }
         }
@@ -62,31 +114,39 @@ component Radio inherits Rectangle {
 component Label inherits Text {
     horizontal-alignment: right;
     vertical-alignment: center;
-    min-width: 62px;
-}
-
-component Field inherits LineEdit {
-    width: 76px;
-    horizontal-stretch: 0;
-}
-
-component Short inherits LineEdit {
-    width: 34px;
-    horizontal-stretch: 0;
-    horizontal-alignment: right;
+    width: 62px;
 }
 
 component Unit inherits Text {
     vertical-alignment: center;
-    width: 12px;
+    width: 10px;
+}
+
+// Hours and minutes, as two small right-aligned boxes.
+component Duration inherits HorizontalLayout {
+    in-out property <string> hours;
+    in-out property <string> minutes;
+    spacing: 3px;
+    Box { width: 26px; align: right; text <=> root.hours; }
+    Unit { text: "H"; }
+    Box { width: 26px; align: right; text <=> root.minutes; }
+    Unit { text: "M"; }
+}
+
+// A time box followed by "Z".
+component Zulu inherits HorizontalLayout {
+    in-out property <string> text;
+    spacing: 3px;
+    Box { align: right; text <=> root.text; }
+    Unit { text: "Z"; }
 }
 
 export component FlightPlanDialog inherits Window {
     title: "Flight plan setting dialog";
-    preferred-width: 660px;
-    preferred-height: 600px;
-    min-width: 660px;
-    min-height: 480px;
+    default-font-size: 12px;
+    preferred-width: 540px;
+    preferred-height: 580px;
+    min-height: 420px;
 
     in property <string> callsign;
     // What the fields held when opened, or were last sent; buttons enable
@@ -120,16 +180,19 @@ export component FlightPlanDialog inherits Window {
         || fields.remarks != original.remarks;
 
     VerticalLayout {
-        padding: 10px;
-        spacing: 6px;
+        padding: 8px;
+        spacing: 4px;
 
-        HorizontalLayout {
-            spacing: 10px;
-            GridLayout {
-                spacing: 5px;
-                Row {
-                    Label { text: "Callsign"; }
-                    Field { text: root.callsign; read-only: true; }
+        GridLayout {
+            spacing-horizontal: 4px;
+            spacing-vertical: 4px;
+            Row {
+                Label { text: "Callsign"; }
+                Box { text: root.callsign; read-only: true; }
+                HorizontalLayout {
+                    colspan: 2;
+                    alignment: center;
+                    spacing: 16px;
                     Radio {
                         text: "IFR";
                         checked: root.fields.rules != "V";
@@ -140,87 +203,67 @@ export component FlightPlanDialog inherits Window {
                         checked: root.fields.rules == "V";
                         clicked => { root.fields.rules = "V"; }
                     }
-                    Label { text: "AP data"; col: 5; }
-                    Field { text <=> root.fields.aircraft-info; }
                 }
-                Row {
-                    Label { text: "Origin"; }
-                    Field { text <=> root.fields.origin; }
-                    Label { text: "Destination"; colspan: 2; }
-                    Field { text <=> root.fields.destination; col: 4; }
-                    Label { text: "Alternate"; }
-                    Field { text <=> root.fields.alternate; }
-                }
-                Row {
-                    Label { text: "TAS"; }
-                    Field { text <=> root.fields.tas; }
-                    Label { text: "Altitude"; colspan: 2; }
-                    Field { text <=> root.fields.altitude; col: 4; }
-                    Label { text: "Squawk"; }
-                    Field { text <=> root.fields.squawk; }
-                }
-                Row {
-                    Label { text: "Dep. EST"; }
-                    HorizontalLayout {
-                        spacing: 3px;
-                        Field { text <=> root.fields.departure-estimated; horizontal-alignment: right; }
-                        Unit { text: "Z"; }
-                    }
-                    Label { text: "Actual"; colspan: 2; }
-                    HorizontalLayout {
-                        col: 4;
-                        spacing: 3px;
-                        Field { text <=> root.fields.departure-actual; horizontal-alignment: right; }
-                        Unit { text: "Z"; }
-                    }
-                    Label { text: "Temp alt"; }
-                    Field { text <=> root.fields.temp-alt; }
-                }
-                Row {
-                    Label { text: "Enroute"; }
-                    HorizontalLayout {
-                        spacing: 3px;
-                        Short { text <=> root.fields.enroute-hours; }
-                        Unit { text: "H"; }
-                        Short { text <=> root.fields.enroute-minutes; }
-                        Unit { text: "M"; }
-                    }
-                    Label { text: "Fuel"; colspan: 2; }
-                    HorizontalLayout {
-                        col: 4;
-                        spacing: 3px;
-                        Short { text <=> root.fields.fuel-hours; }
-                        Unit { text: "H"; }
-                        Short { text <=> root.fields.fuel-minutes; }
-                        Unit { text: "M"; }
-                    }
-                    Label { text: "RFL"; }
-                    Field { text <=> root.fields.rfl; }
-                }
-            }
-            VerticalLayout {
-                spacing: 5px;
-                width: 90px;
-                Button {
+                Label { text: "AP data"; }
+                Box { text <=> root.fields.aircraft-info; }
+                DialogButton {
                     text: "OK";
                     enabled: root.changed && !root.read-only;
                     clicked => { root.ok(); }
                 }
-                Button {
+            }
+            Row {
+                Label { text: "Origin"; }
+                Box { text <=> root.fields.origin; }
+                Label { text: "Destination"; }
+                Box { text <=> root.fields.destination; }
+                Label { text: "Alternate"; }
+                Box { text <=> root.fields.alternate; }
+                DialogButton {
                     text: "Cancel";
                     clicked => { root.cancel(); }
                 }
-                Button {
+            }
+            Row {
+                Label { text: "TAS"; }
+                Box { text <=> root.fields.tas; }
+                Label { text: "Altitude"; }
+                Box { text <=> root.fields.altitude; }
+                Label { text: "Squawk"; }
+                Box { text <=> root.fields.squawk; }
+                DialogButton {
                     text: "Set squawk";
                     enabled: root.fields.squawk != root.original.squawk && !root.read-only;
                     clicked => { root.set-squawk(); }
                 }
-                Button {
+            }
+            Row {
+                Label { text: "Dep. EST"; }
+                Zulu { text <=> root.fields.departure-estimated; }
+                Label { text: "Actual"; }
+                Zulu { text <=> root.fields.departure-actual; }
+                Label { text: "Temp alt"; }
+                Box { text <=> root.fields.temp-alt; }
+                DialogButton {
                     text: "Set temp alt";
                     enabled: root.fields.temp-alt != root.original.temp-alt && !root.read-only;
                     clicked => { root.set-temp-alt(); }
                 }
-                Button {
+            }
+            Row {
+                Label { text: "Enroute"; }
+                Duration {
+                    hours <=> root.fields.enroute-hours;
+                    minutes <=> root.fields.enroute-minutes;
+                }
+                Label { text: "Fuel"; }
+                Duration {
+                    hours <=> root.fields.fuel-hours;
+                    minutes <=> root.fields.fuel-minutes;
+                }
+                Label { text: "RFL"; }
+                Box { text <=> root.fields.rfl; }
+                DialogButton {
                     text: "Set RFL";
                     enabled: !root.read-only;
                     clicked => { root.set-rfl(); }
@@ -229,35 +272,35 @@ export component FlightPlanDialog inherits Window {
         }
 
         HorizontalLayout {
-            spacing: 5px;
+            spacing: 4px;
             Label { text: "Route"; vertical-alignment: top; }
             TextEdit {
                 text <=> root.fields.route;
                 wrap: word-wrap;
-                min-height: 60px;
+                height: 76px;
             }
         }
 
         StandardTableView {
             vertical-stretch: 1;
-            min-height: 150px;
+            min-height: 120px;
             columns: [
-                { title: "Waypoint", width: 80px },
-                { title: "Airway", width: 80px },
-                { title: "Comment", width: 110px },
-                { title: "Waypoint", width: 80px },
+                { title: "Waypoint", width: 96px },
+                { title: "Airway", width: 76px },
+                { title: "Comment", width: 112px },
+                { title: "Waypoint", width: 96px },
                 { title: "ETA", width: 60px },
             ];
             rows: root.route-rows;
         }
 
         HorizontalLayout {
-            spacing: 5px;
+            spacing: 4px;
             Label { text: "Remarks"; vertical-alignment: top; }
             TextEdit {
                 text <=> root.fields.remarks;
                 wrap: word-wrap;
-                min-height: 60px;
+                height: 76px;
             }
         }
     }
