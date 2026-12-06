@@ -1434,18 +1434,13 @@ mod tests {
             jurisdiction: 2,
             range_nm: 193.0,
             px_per_nm: 9.0,
-            map_name: "FIR de Montréal".into(),
+            // Short enough to fit the box in any font; longer names are
+            // clipped, and CI runners have no Segoe UI.
+            map_name: "CZUL".into(),
         };
         draw_menu_bar(&mut list, 1400, 1.0, &state, &info, &mut layout);
         let texts: Vec<&str> = list.texts().collect();
-        for want in [
-            "005 - 280",
-            "CJS - UL",
-            "1\" = 12nm",
-            "193",
-            "FIR de Montréal",
-            "2",
-        ] {
+        for want in ["005 - 280", "CJS - UL", "1\" = 12nm", "193", "CZUL", "2"] {
             assert!(texts.contains(&want), "{want} missing");
         }
         assert_eq!(layout.button(990, 40), Some(MenuButton::All));
