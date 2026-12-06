@@ -251,6 +251,10 @@ pub struct FlightPlan {
     /// Distance still to fly to the destination; negative when unknown.
     #[serde(default = "minus_one_f", skip_serializing_if = "is_negative_f")]
     pub distance_to_destination_nm: f64,
+    /// Where EuroScope estimates a simulated flight plan with no radar
+    /// target to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted: Option<Predicted>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sid: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -314,6 +318,16 @@ pub struct FlightPlan {
     /// empty ones. VATCANSitu's point outs travel in the first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strip_annotations: Vec<String>,
+}
+
+/// A flight plan's estimated position.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Predicted {
+    pub lat: f64,
+    pub lon: f64,
+    pub altitude_ft: i32,
+    pub ground_speed_kt: i32,
+    pub heading_deg: i32,
 }
 
 /// One point of a compiled route.
@@ -424,6 +438,7 @@ impl Default for FlightPlan {
             sector_entry_minutes: -1,
             sector_exit_minutes: -1,
             distance_to_destination_nm: -1.0,
+            predicted: None,
             sid: String::new(),
             star: String::new(),
             departure_runway: String::new(),

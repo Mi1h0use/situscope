@@ -58,6 +58,16 @@ struct FlightPlan {
     int sectorEntryMinutes = -1;
     int sectorExitMinutes = -1;
     double distanceToDestinationNm = -1.0;
+    // EuroScope's own estimate of where the flight is, sent only for a
+    // simulated flight plan with no radar target.
+    struct Predicted {
+        bool valid = false;
+        double lat = 0.0;
+        double lon = 0.0;
+        int altitudeFt = 0;
+        int groundSpeedKt = 0;
+        int headingDeg = 0;
+    } predicted;
     std::string sid;
     std::string star;
     std::string departureRunway;

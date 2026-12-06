@@ -339,6 +339,15 @@ std::string toLine(const FlightPlan& f) {
     if (f.distanceToDestinationNm >= 0) {
         o.number("distance_to_destination_nm", f.distanceToDestinationNm, 1);
     }
+    if (f.predicted.valid) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf,
+                      "{\"lat\":%.6f,\"lon\":%.6f,\"altitude_ft\":%d,\"ground_speed_kt\":%d,"
+                      "\"heading_deg\":%d}",
+                      f.predicted.lat, f.predicted.lon, f.predicted.altitudeFt,
+                      f.predicted.groundSpeedKt, f.predicted.headingDeg);
+        o.raw("predicted", buf);
+    }
     o.optStr("sid", f.sid)
         .optStr("star", f.star)
         .optStr("departure_runway", f.departureRunway)

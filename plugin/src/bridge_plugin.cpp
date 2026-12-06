@@ -1,6 +1,7 @@
 #include "bridge_plugin.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -447,6 +448,18 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     f.sectorEntryMinutes = fp.GetSectorEntryMinutes();
     f.sectorExitMinutes = fp.GetSectorExitMinutes();
     f.distanceToDestinationNm = fp.GetDistanceToDestination();
+    if (fp.GetFPState() == FLIGHT_PLAN_STATE_SIMULATED && !fp.GetCorrelatedRadarTarget().IsValid()) {
+        CRadarTargetPositionData p = fp.GetFPTrackPosition();
+        if (p.IsValid()) {
+            CPosition at = p.GetPosition();
+            f.predicted.valid = std::isfinite(at.m_Latitude) && std::isfinite(at.m_Longitude);
+            f.predicted.lat = at.m_Latitude;
+            f.predicted.lon = at.m_Longitude;
+            f.predicted.altitudeFt = p.GetPressureAltitude();
+            f.predicted.groundSpeedKt = p.GetReportedGS();
+            f.predicted.headingDeg = p.GetReportedHeading();
+        }
+    }
     server_.publish(planKey(f.callsign), toLine(f), true);
 }
 

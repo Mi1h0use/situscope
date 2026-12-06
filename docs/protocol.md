@@ -169,7 +169,9 @@ connected, 3 direct without data), `eta` (`HHMM` UTC, omitted for points
 passed) and `lat` / `lon` when known. `route_calculated_index` is the point
 where the leg the aircraft is flying starts, and `route_assigned_index` the
 point it was cleared direct to; both are omitted when unknown or none.
-`strip_annotations` lists annotations 0 to 8 without the trailing empty
+`predicted` (`lat`, `lon`, `altitude_ft`, `ground_speed_kt`,
+`heading_deg`) is EuroScope's estimate of where a simulated flight plan with
+no radar target is. `strip_annotations` lists annotations 0 to 8 without the trailing empty
 ones. Empty values are omitted.
 
 ```json
