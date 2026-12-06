@@ -27,7 +27,7 @@ use situ_proto::{
 use situ_render::chrome::{self, Handler};
 use situ_render::es_popup::{self, PopupPart};
 use situ_render::lists::{self as eslists, FpFilters, ListKind, ListPart, ListView, OnGround};
-use situ_render::situ::{self, Aircraft, Layout, MenuButton, MenuInfo, Part, SituState};
+use situ_render::situ::{self, Aircraft, BarMenu, Layout, MenuButton, MenuInfo, Part, SituState};
 use situ_render::situ_menu::{self, MenuAction, MenuHit, MenuLayout, OpenMenu};
 use situ_render::{DisplayList, Item, PreparedSector, Rasterizer, Style};
 use slint::{
@@ -168,6 +168,27 @@ fn parse_args() -> Result<Option<Options>, String> {
     }))
 }
 
+/// What the inline editor changes.
+#[derive(Debug, Clone, PartialEq)]
+enum EditTarget {
+    /// An aircraft's scratch pad.
+    Scratchpad(String),
+    /// The altitude filter limits, in hundreds of feet.
+    FilterTop,
+    FilterBase,
+    /// A Dest Airport slot.
+    DestIcao(usize),
+}
+
+/// EuroScope's popup edit box over a field.
+#[derive(Debug, Clone)]
+struct Edit {
+    target: EditTarget,
+    /// The box, in physical pixels.
+    rect: [i32; 4],
+    text: String,
+}
+
 /// A mouse button held down on the radar area.
 struct Press {
     button: i32,
@@ -229,9 +250,8 @@ struct App {
     popup: Option<(es_popup::Popup, PopupAction)>,
     /// Where the last frame drew the popup.
     popup_parts: Vec<([i32; 4], PopupPart)>,
-    /// The inline scratch pad editor: aircraft and the cell it covers, in
-    /// physical pixels.
-    edit: Option<(String, [i32; 4])>,
+    /// The inline editor, when open.
+    edit: Option<Edit>,
     /// The editor changed and the window must follow.
     edit_dirty: bool,
     /// A flight plan dialog to open, by callsign.
@@ -549,8 +569,7 @@ impl App {
             }
             28 => list_popups::ground_status(track, at),
             29 => {
-                self.edit = Some((callsign.to_owned(), cell));
-                self.edit_dirty = true;
+                self.start_edit(EditTarget::Scratchpad(callsign.to_owned()), cell);
                 None
             }
             32 => Some(list_popups::comm_type(callsign, at)),
@@ -558,16 +577,52 @@ impl App {
         };
     }
 
-    /// Ends inline editing; `Some` sends the text as the scratch pad.
-    fn finish_edit(&mut self, text: Option<String>) {
-        if let (Some((callsign, _)), Some(text)) = (self.edit.take(), text) {
-            // CZUL capitalises scratch pads (`SET_CapitalizeFPAndScratch`).
-            let text = text.trim().to_uppercase();
-            self.command(|id| {
-                ClientMessage::SetScratchpad(situ_proto::SetScratchpad { id, callsign, text })
-            });
-        }
+    /// Opens the inline editor over `rect` (physical pixels) on the
+    /// current value.
+    fn start_edit(&mut self, target: EditTarget, rect: [i32; 4]) {
+        let text = match &target {
+            EditTarget::Scratchpad(cs) => self
+                .store
+                .track(cs)
+                .and_then(|t| t.flight_plan.as_ref())
+                .map(|p| p.scratchpad.clone())
+                .unwrap_or_default(),
+            EditTarget::FilterTop => format!("{:03}", self.situ.filter_high),
+            EditTarget::FilterBase => format!("{:03}", self.situ.filter_low),
+            EditTarget::DestIcao(i) => self.situ.dest[*i].icao.clone(),
+        };
+        self.edit = Some(Edit { target, rect, text });
         self.edit_dirty = true;
+    }
+
+    /// Ends inline editing; `Some` applies the text.
+    fn finish_edit(&mut self, text: Option<String>) {
+        self.edit_dirty = true;
+        self.dirty = true;
+        let (Some(edit), Some(text)) = (self.edit.take(), text) else {
+            return;
+        };
+        let text = text.to_uppercase();
+        match edit.target {
+            // CZUL capitalises scratch pads (`SET_CapitalizeFPAndScratch`).
+            // Spaces stay: VATCANSitu's SFI is a leading " X".
+            EditTarget::Scratchpad(callsign) => self.command(|id| {
+                ClientMessage::SetScratchpad(situ_proto::SetScratchpad { id, callsign, text })
+            }),
+            // Flight levels; anything else leaves the limit as it was.
+            EditTarget::FilterTop | EditTarget::FilterBase => {
+                if let Ok(level) = text.trim().parse::<i32>() {
+                    if edit.target == EditTarget::FilterTop {
+                        self.situ.filter_high = level.max(0);
+                    } else {
+                        self.situ.filter_low = level.max(0);
+                    }
+                }
+            }
+            EditTarget::DestIcao(i) => {
+                self.situ.dest[i].icao = text.trim().chars().take(4).collect();
+            }
+        }
     }
 
     /// A click while a list popup is open. Returns true if the popup took
@@ -904,6 +959,7 @@ impl App {
             MenuAction::Decorrelate => {
                 self.command(|id| ClientMessage::Uncorrelate(AircraftCommand { id, callsign: cs }))
             }
+            MenuAction::FlightPlan => self.open_fp = Some(cs),
             MenuAction::Handoff(to) => self.handoff(cs, to),
             MenuAction::HandoffTo(position) => {
                 let to = self
@@ -957,10 +1013,10 @@ impl App {
     /// A click (press and release without moving) at a physical pixel.
     fn click(&mut self, button: i32, x: f64, y: f64) {
         let (xi, yi) = (x as i32, y as i32);
-        if self.menu_bar && yi < self.menu_top() {
+        if self.over_menu_bar(xi, yi) {
             if button == 0 {
-                if let Some(b) = self.layout.button(xi, yi) {
-                    self.menu_button(b);
+                if let Some((rect, b)) = self.layout.button_at(xi, yi) {
+                    self.menu_button(b, rect);
                 }
             }
             return;
@@ -997,10 +1053,56 @@ impl App {
         match (button, hit.part) {
             (0, Part::Symbol) => {
                 self.select(&cs);
+                // With the halo or PTL tool, the click also toggles those.
+                let set = match self.situ.tool() {
+                    Some(BarMenu::Halo) => Some(&mut self.situ.halos),
+                    Some(BarMenu::Ptl) => Some(&mut self.situ.ptls),
+                    _ => None,
+                };
+                if let Some(set) = set {
+                    if !set.remove(&cs) {
+                        set.insert(cs.clone());
+                    }
+                }
                 // Bravo opens to alpha; alpha closes unless it is mine,
                 // ALL is on, or it was opened for another reason.
                 if !self.situ.opened.remove(&cs) && !tracked_by_me && !self.situ.all {
                     self.situ.opened.insert(cs);
+                }
+            }
+            // The SFI, comm type and remarks edit the scratch pad; right
+            // click picks the comm type.
+            (0, Part::Sfi | Part::CommType | Part::Remarks) => {
+                self.select(&cs);
+                let [l, t, r, b] = hit.rect;
+                let width = (60.0 * self.style.scale) as i32;
+                self.start_edit(EditTarget::Scratchpad(cs), [l, t, r.max(l + width), b]);
+            }
+            (1, Part::Sfi | Part::CommType | Part::Remarks) => {
+                self.select(&cs);
+                self.popup = Some(list_popups::comm_type(&cs, (xi, yi)));
+            }
+            (1, Part::Altitude) => {
+                self.select(&cs);
+                if let Some(track) = self.store.track(&cs) {
+                    self.popup = list_popups::temp_altitude(track, (xi, yi));
+                }
+            }
+            (1, Part::AircraftType) => {
+                self.select(&cs);
+                self.open_fp = Some(cs);
+            }
+            // Cycles the destination's distance and estimate, unless the
+            // Dest Airport panel highlights it.
+            (0, Part::Destination) => {
+                let highlighted = self
+                    .store
+                    .track(&cs)
+                    .and_then(|t| t.flight_plan.as_ref())
+                    .is_some_and(|p| self.situ.dest_highlighted(&p.destination));
+                if !highlighted {
+                    let mode = self.situ.dest_label.entry(cs).or_insert(0);
+                    *mode = (*mode + 1) % 4;
                 }
             }
             (0, Part::Callsign) => {
@@ -1030,18 +1132,89 @@ impl App {
         self.dirty = true;
     }
 
-    fn menu_button(&mut self, button: MenuButton) {
+    fn menu_button(&mut self, button: MenuButton, rect: [i32; 4]) {
+        let st = &mut self.situ;
+        let flip = |b: &mut bool| *b = !*b;
         match button {
-            MenuButton::AltFilterToggle => self.situ.filter_on = !self.situ.filter_on,
-            MenuButton::All => self.situ.all = !self.situ.all,
+            MenuButton::AltFilterToggle => flip(&mut st.filter_on),
+            MenuButton::All => flip(&mut st.all),
             MenuButton::Ext => {
-                self.situ.ext = !self.situ.ext;
-                if !self.situ.ext {
-                    self.situ.ext_alt.clear();
+                flip(&mut st.ext);
+                if !st.ext {
+                    st.ext_alt.clear();
                 }
             }
-            // Panels and tools not built yet.
-            _ => {}
+            MenuButton::Setup => st.setup_open = true,
+            MenuButton::SetupBigAcid => flip(&mut st.big_acid),
+            MenuButton::SetupClose => st.setup_open = false,
+            MenuButton::DestAirport => {
+                st.dest_open = true;
+                st.quick_look_open = false;
+            }
+            MenuButton::DestOn(i) => flip(&mut st.dest[i].on),
+            MenuButton::DestIcao(i) => self.start_edit(EditTarget::DestIcao(i), rect),
+            MenuButton::DestDme => flip(&mut st.dest_dme),
+            MenuButton::DestEst => flip(&mut st.dest_est),
+            MenuButton::DestVfr => flip(&mut st.dest_vfr),
+            MenuButton::DestClearAll => st.dest.iter_mut().for_each(|d| d.on = false),
+            MenuButton::DestClose => st.dest_open = false,
+            MenuButton::QuickLook => {
+                st.quick_look_open = true;
+                st.dest_open = false;
+            }
+            MenuButton::QuickLookCjs(i) => {
+                if let Some(id) = situ_menu::nearby_cjs(&self.store).get(i) {
+                    if !self.situ.quick_look.remove(id) {
+                        self.situ.quick_look.insert(id.clone());
+                    }
+                }
+            }
+            MenuButton::QuickLookClose => st.quick_look_open = false,
+            MenuButton::QuickLookClearAll => st.quick_look.clear(),
+            MenuButton::QuickLookSelectAll => {
+                self.situ.quick_look = situ_menu::nearby_cjs(&self.store).into_iter().collect();
+            }
+            MenuButton::AltFilterOptions => st.bar_menu = Some(BarMenu::AltFilter),
+            // The limits apply as typed; OK and Cancel both close.
+            MenuButton::AltFilterCancel | MenuButton::AltFilterOk => st.bar_menu = None,
+            MenuButton::AltFilterTop => self.start_edit(EditTarget::FilterTop, rect),
+            MenuButton::AltFilterBase => self.start_edit(EditTarget::FilterBase, rect),
+            MenuButton::Halo => st.bar_menu = Some(BarMenu::Halo),
+            MenuButton::HaloClose | MenuButton::PtlClose => st.bar_menu = None,
+            MenuButton::HaloClearAll => st.halos.clear(),
+            MenuButton::HaloRadius(r) => st.halo_radius_nm = r,
+            MenuButton::HaloCursor => flip(&mut st.halo_cursor),
+            MenuButton::Ptl => st.bar_menu = Some(BarMenu::Ptl),
+            MenuButton::PtlClearAll => {
+                st.ptls.clear();
+                st.ptl_all = false;
+            }
+            MenuButton::PtlAll => flip(&mut st.ptl_all),
+            MenuButton::PtlLength(n) => st.ptl_minutes = n,
+            MenuButton::PtlWb => flip(&mut st.ptl_wb),
+            MenuButton::PtlEb => flip(&mut st.ptl_eb),
+            // Extrapolated flight plans, CRDA and weather are not built.
+            MenuButton::ExtrapolatedTracks
+            | MenuButton::Crda
+            | MenuButton::WxHigh
+            | MenuButton::WxAll
+            | MenuButton::Panel => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Whether a radar pixel is on the menu bar or one of its panels,
+    /// which hang below it.
+    fn over_menu_bar(&self, x: i32, y: i32) -> bool {
+        self.menu_bar && (y < self.menu_top() || self.layout.button_at(x, y).is_some())
+    }
+
+    /// VATCANSitu's function keys: F3 toggles PTL All, F9 toggles ALL.
+    fn function_key(&mut self, n: i32) {
+        match n {
+            3 => self.situ.ptl_all = !self.situ.ptl_all,
+            9 => self.situ.all = !self.situ.all,
+            _ => return,
         }
         self.dirty = true;
     }
@@ -1074,6 +1247,7 @@ impl App {
     fn render(&mut self) -> Option<Image> {
         let (w, h) = (self.window.0 as u32, self.window.1 as u32);
         self.situ.my_id = self.my_id();
+        self.situ.utc_seconds = utc_seconds() % 86_400;
         let mut list =
             situ_render::scope::build_map(self.prepared.as_ref(), &self.view, &self.style);
         let top = self.menu_top();
@@ -1096,6 +1270,7 @@ impl App {
                 .count();
             let info = MenuInfo {
                 jurisdiction,
+                cjs: situ_menu::nearby_cjs(&self.store),
                 range_nm: self.view.width / self.view.px_per_nm,
                 px_per_nm: self.view.px_per_nm / s,
                 map_name: self
@@ -1325,6 +1500,12 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     }));
     {
         let mut app = app.borrow_mut();
+        app.situ.airports = app
+            .sector
+            .iter()
+            .flat_map(|s| &s.airports)
+            .map(|a| (a.name.clone(), a.pos))
+            .collect();
         app.set_projection(fixed_center.unwrap_or(DEFAULT_CENTER));
         app.open_asr(asr);
         for notice in notices {
@@ -1424,6 +1605,10 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
     ui.on_exit(|| {
         let _ = slint::quit_event_loop();
     });
+    ui.on_function_key({
+        let app = app.clone();
+        move |n| app.borrow_mut().function_key(n)
+    });
     ui.on_edit_accepted({
         let app = app.clone();
         move |text| app.borrow_mut().finish_edit(Some(text.to_string()))
@@ -1450,6 +1635,11 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             let at = (x as f64 * s, y as f64 * s);
             let mut app = app.borrow_mut();
             if kind == 2 {
+                let cursor = app.to_radar(at).map(|(x, y)| (x as i32, y as i32));
+                if app.situ.halo_cursor && cursor != app.situ.cursor {
+                    app.dirty = true;
+                }
+                app.situ.cursor = cursor;
                 app.popup_hover((at.0 as i32, at.1 as i32));
                 if let Some(r) = app.to_radar(at) {
                     app.hover(r.0 as i32, r.1 as i32);
@@ -1475,7 +1665,7 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
                             .unwrap_or(situ::DEFAULT_TAG_OFFSET);
                         (h.callsign, offset)
                     });
-                let over_popup = app.over_popup(at);
+                let over_popup = app.over_popup(at) || app.over_menu_bar(at.0 as i32, at.1 as i32);
                 let tag = tag.filter(|_| !over_popup);
                 let list = match app.list_part(at).filter(|_| !over_popup) {
                     Some((i, ListPart::Header)) if button == 0 => {
@@ -1502,7 +1692,10 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
             };
             if press.button == button && !press.moved {
                 let point = (at.0 as i32, at.1 as i32);
+                let on_menu = app.over_menu_bar(point.0, point.1) && app.popup.is_none();
                 if app.popup_click(button, point) {
+                } else if on_menu {
+                    app.click(button, at.0, at.1);
                 } else if let Some((i, part)) = app.list_part(at) {
                     app.list_click(button, i, part, point);
                 } else if let Some(r) = app.to_radar(at) {
@@ -1650,23 +1843,18 @@ fn run(options: Options) -> Result<(), slint::PlatformError> {
 
 /// Shows, moves or hides the inline editor to match the app.
 fn sync_editor(ui: &MainWindow, app: &App, s: f32) {
-    let Some((callsign, [l, t, r, b])) = &app.edit else {
+    let Some(edit) = &app.edit else {
         ui.set_edit_visible(false);
         return;
     };
-    let text = app
-        .store
-        .track(callsign)
-        .and_then(|t| t.flight_plan.as_ref())
-        .map(|p| p.scratchpad.clone())
-        .unwrap_or_default();
+    let [l, t, r, b] = edit.rect;
     let px = |v: i32| v as f32 / s;
-    ui.set_edit_x(px(*l));
-    ui.set_edit_y(px(*t));
+    ui.set_edit_x(px(l));
+    ui.set_edit_y(px(t));
     ui.set_edit_width(px(r - l).max(40.0));
-    ui.set_edit_height(px(b - t));
+    ui.set_edit_height(px(b - t).max(13.0));
     ui.set_edit_font_size(11.0);
-    ui.set_edit_text(text.into());
+    ui.set_edit_text(edit.text.clone().into());
     ui.set_edit_visible(true);
     ui.invoke_focus_edit();
 }

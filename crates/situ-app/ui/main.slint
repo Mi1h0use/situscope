@@ -34,6 +34,8 @@ export component MainWindow inherits Window {
     callback use-bridge();
     callback use-demo();
     callback toggle-list(index: int);
+    // Function keys VATCANSitu handles (F3, F9).
+    callback function-key(n: int);
     callback exit();
 
     // EuroScope's inline edit box over a list cell (the scratch pad), in
@@ -98,6 +100,13 @@ export component MainWindow inherits Window {
         }
     }
 
+    keys := FocusScope {
+    init => { self.focus(); }
+    key-pressed(event) => {
+        if (event.text == Key.F3) { root.function-key(3); return accept; }
+        if (event.text == Key.F9) { root.function-key(9); return accept; }
+        return reject;
+    }
     area := TouchArea {
         Image {
             source: root.scope;
@@ -106,6 +115,9 @@ export component MainWindow inherits Window {
             image-fit: fill;
         }
         pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && !root.edit-visible) {
+                keys.focus();
+            }
             if (event.kind == PointerEventKind.down || event.kind == PointerEventKind.up) {
                 root.pointer(
                     event.kind == PointerEventKind.down ? 0 : 1,
@@ -158,5 +170,6 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
     }
 }

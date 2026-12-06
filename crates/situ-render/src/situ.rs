@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use situ_core::geo::{Projection, View};
+use situ_core::geo::{LatLon, Projection, View};
 use situ_core::store::{Track, TrafficStore};
 use situ_proto::{FlightPlan, FlightPlanState, Target, CLEARED_ILS, CLEARED_VISUAL};
 
@@ -73,6 +73,76 @@ pub struct SituState {
     pub half_sec_tick: bool,
     pub halo_radius_nm: i32,
     pub ptl_minutes: i32,
+    /// Panels open over the menu bar.
+    pub setup_open: bool,
+    pub dest_open: bool,
+    pub quick_look_open: bool,
+    /// A submenu that replaces the menu bar.
+    pub bar_menu: Option<BarMenu>,
+    /// Aircraft with a halo, and with a predicted track line.
+    pub halos: HashSet<String>,
+    pub ptls: HashSet<String>,
+    /// A halo follows the pointer.
+    pub halo_cursor: bool,
+    /// The pointer, in radar pixels, for the halo cursor.
+    pub cursor: Option<(i32, i32)>,
+    /// PTLs on every target; on westbound or eastbound ones.
+    pub ptl_all: bool,
+    pub ptl_wb: bool,
+    pub ptl_eb: bool,
+    /// Quick-looked CJS position IDs: their traffic shows alpha tags.
+    pub quick_look: HashSet<String>,
+    /// The Dest Airport panel's five slots.
+    pub dest: [DestSlot; 5],
+    /// Highlighted destinations show distance, estimate, or both.
+    pub dest_dme: bool,
+    pub dest_est: bool,
+    /// Stored by the panel; VATCANSitu does not use it.
+    pub dest_vfr: bool,
+    /// Per aircraft destination suffix: 1 distance, 2 estimate, 3 both.
+    pub dest_label: HashMap<String, u8>,
+    /// Airport positions from the sector file, for direct distances.
+    pub airports: HashMap<String, LatLon>,
+    /// Seconds since midnight UTC, for estimates.
+    pub utc_seconds: u64,
+}
+
+/// A submenu shown in place of the menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarMenu {
+    AltFilter,
+    Halo,
+    Ptl,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DestSlot {
+    pub on: bool,
+    pub icao: String,
+}
+
+/// Halo radii offered by the halo submenu, in NM.
+pub const HALO_RADII: [i32; 6] = [3, 5, 10, 15, 20, 25];
+/// PTL lengths offered by the PTL submenu, in minutes.
+pub const PTL_LENGTHS: [i32; 20] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30, 35, 40,
+];
+const PTL_GREEN: Color = [3, 102, 0];
+
+impl SituState {
+    /// The halo tool or PTL tool is active: target clicks toggle them.
+    pub fn tool(&self) -> Option<BarMenu> {
+        self.bar_menu.filter(|m| *m != BarMenu::AltFilter)
+    }
+
+    /// Whether the destination is one the Dest Airport panel highlights.
+    pub fn dest_highlighted(&self, destination: &str) -> bool {
+        !destination.is_empty()
+            && self
+                .dest
+                .iter()
+                .any(|d| d.on && d.icao.eq_ignore_ascii_case(destination))
+    }
 }
 
 impl Default for SituState {
@@ -93,6 +163,25 @@ impl Default for SituState {
             half_sec_tick: false,
             halo_radius_nm: 5,
             ptl_minutes: 3,
+            setup_open: false,
+            dest_open: false,
+            quick_look_open: false,
+            bar_menu: None,
+            halos: HashSet::new(),
+            ptls: HashSet::new(),
+            halo_cursor: false,
+            cursor: None,
+            ptl_all: false,
+            ptl_wb: false,
+            ptl_eb: false,
+            quick_look: HashSet::new(),
+            dest: Default::default(),
+            dest_dme: false,
+            dest_est: false,
+            dest_vfr: false,
+            dest_label: HashMap::new(),
+            airports: HashMap::new(),
+            utc_seconds: 0,
         }
     }
 }
@@ -147,6 +236,37 @@ pub enum MenuButton {
     WxAll,
     Setup,
     DestAirport,
+    SetupBigAcid,
+    SetupClose,
+    /// Dest Airport slot check box, and its ICAO field.
+    DestOn(usize),
+    DestIcao(usize),
+    DestDme,
+    DestEst,
+    DestVfr,
+    DestClearAll,
+    DestClose,
+    /// A quick look check box, by index in [`MenuInfo::cjs`].
+    QuickLookCjs(usize),
+    QuickLookClose,
+    QuickLookClearAll,
+    QuickLookSelectAll,
+    AltFilterCancel,
+    AltFilterOk,
+    AltFilterTop,
+    AltFilterBase,
+    HaloClose,
+    HaloClearAll,
+    HaloRadius(i32),
+    HaloCursor,
+    PtlClose,
+    PtlClearAll,
+    PtlAll,
+    PtlLength(i32),
+    PtlWb,
+    PtlEb,
+    /// A panel's background: takes the click, does nothing.
+    Panel,
 }
 
 /// What a frame drew where, for clicks.
@@ -164,11 +284,16 @@ impl Layout {
     }
 
     pub fn button(&self, x: i32, y: i32) -> Option<MenuButton> {
+        self.button_at(x, y).map(|(_, b)| b)
+    }
+
+    /// The topmost menu button at a pixel, with where it is.
+    pub fn button_at(&self, x: i32, y: i32) -> Option<([i32; 4], MenuButton)> {
         self.buttons
             .iter()
             .rev()
             .find(|(r, _)| inside(*r, x, y))
-            .map(|(_, b)| *b)
+            .copied()
     }
 }
 
@@ -260,6 +385,9 @@ impl<'a> Aircraft<'a> {
             || state.all
             || state.opened.contains(self.callsign())
             || state.handoff_accepted.contains_key(self.callsign())
+            || self.plan.is_some_and(|p| {
+                !p.tracking_id.is_empty() && state.quick_look.contains(&p.tracking_id)
+            })
         {
             TagLevel::Alpha
         } else {
@@ -349,7 +477,24 @@ pub fn draw(
         if ac.has_tag() && ac.target.ground_speed_kt > 10 {
             painter.history(ac, projection, view, state);
         }
+        if painter_ptl(ac, state) {
+            painter.ptl(ac, projection, view, state);
+        }
+        if state.halos.contains(ac.callsign()) {
+            painter.halo(*p, state.halo_radius_nm, view);
+        }
         painter.pps(ac, *p, state, &mut layout);
+        if ac
+            .plan
+            .is_some_and(|f| state.dest_highlighted(&f.destination))
+        {
+            let k = |v: i32| painter.k(v);
+            painter.list.items.push(Item::Ellipse {
+                rect: [p.0 - k(7), p.1 - k(6), p.0 + k(8), p.1 + k(8)],
+                color: WHITE,
+                filled: false,
+            });
+        }
     }
     for (ac, p) in &shown {
         if !ac.has_tag() {
@@ -360,12 +505,64 @@ pub fn draw(
         }
         match ac.level(state) {
             TagLevel::Alpha => painter.alpha(ac, *p, state, &mut layout),
-            TagLevel::Bravo if ac.flags != 1 => painter.bravo(ac, *p, &mut layout),
+            TagLevel::Bravo if ac.flags != 1 => painter.bravo(ac, *p, state, &mut layout),
             TagLevel::Uncorrelated if ac.flags != 1 => painter.uncorrelated(ac, *p, &mut layout),
             _ => {}
         }
     }
+    // The halo cursor goes over the targets, under the menus.
+    if let (true, Some(c)) = (state.halo_cursor, state.cursor) {
+        painter.halo(c, state.halo_radius_nm, view);
+    }
     layout
+}
+
+/// Whether an aircraft shows a predicted track line: toggled on it, PTL
+/// All, or the eastbound / westbound filters by reported heading.
+fn painter_ptl(ac: &Aircraft, state: &SituState) -> bool {
+    if state.ptls.contains(ac.callsign()) {
+        return true;
+    }
+    let heading = ac.target.track_deg.round() as i32;
+    (state.ptl_all && ac.flags != 0 && !(ac.flags == 4 && !ac.adsb))
+        || (state.ptl_eb && (1..=180).contains(&heading))
+        || (state.ptl_wb && (181..=359).contains(&heading))
+}
+
+/// The suffix the Dest Airport panel's DME and EST boxes give.
+fn dest_panel_mode(state: &SituState) -> u8 {
+    u8::from(state.dest_dme) | (u8::from(state.dest_est) << 1)
+}
+
+/// The destination with VATCANSitu's suffix: `-` distance, `-` estimate,
+/// or both (`mode` 1, 2, 3).
+pub fn destination_label(ac: &Aircraft, state: &SituState, mode: u8) -> String {
+    let Some(plan) = ac.plan else {
+        return String::new();
+    };
+    let mut out = plan.destination.clone();
+    if mode == 0 {
+        return out;
+    }
+    // Direct distance when the airport is in the sector file, else
+    // EuroScope's distance along the route.
+    let distance = match state.airports.get(&plan.destination) {
+        Some(airport) => ac.track.position().map_or(0.0, |p| p.distance_nm(*airport)),
+        None => plan.distance_to_destination_nm.max(0.0),
+    };
+    let gs = ac.target.ground_speed_kt;
+    let estimate = (gs > 0).then(|| {
+        let t = state.utc_seconds + (distance * 3600.0 / gs as f64) as u64;
+        format!("{:02}:{:02}", t / 3600 % 24, t / 60 % 60)
+    });
+    if mode & 1 != 0 {
+        out.push_str(&format!("-{}", distance as i64));
+    }
+    if mode & 2 != 0 {
+        out.push('-');
+        out.push_str(estimate.as_deref().unwrap_or(""));
+    }
+    out
 }
 
 struct Painter<'l> {
@@ -411,6 +608,40 @@ impl Painter<'_> {
 
     fn cell(&self, cell: f32) -> i32 {
         (cell * self.s).round() as i32
+    }
+
+    /// A 1 px circle of `radius_nm` around a point.
+    fn halo(&mut self, p: (i32, i32), radius_nm: i32, view: &View) {
+        let r = (radius_nm as f64 * view.px_per_nm).round() as i32;
+        self.list.items.push(Item::Ellipse {
+            rect: [p.0 - r, p.1 - r, p.0 + r, p.1 + r],
+            color: YELLOW,
+            filled: false,
+        });
+    }
+
+    /// The predicted track line: where the aircraft will be after the PTL
+    /// length at its ground speed, along its track over the last update.
+    fn ptl(&mut self, ac: &Aircraft, projection: &Projection, view: &View, state: &SituState) {
+        let Some(now) = ac.track.position() else {
+            return;
+        };
+        let track = match ac.track.history.back() {
+            Some(prev) if prev.distance_nm(now) > 0.0 => prev.bearing_deg(now),
+            _ => ac.target.track_deg as f64,
+        };
+        let distance = state.ptl_minutes as f64 * ac.target.ground_speed_kt as f64 / 60.0;
+        let ahead = now.offset(track, distance);
+        let at = |p: LatLon| {
+            let (x, y) = projection.project(p);
+            let (sx, sy) = view.to_screen(x, y);
+            [sx.round() as i32, sy.round() as i32]
+        };
+        self.list.items.push(Item::Pen {
+            points: vec![at(now), at(ahead)],
+            closed: false,
+            color: PTL_GREEN,
+        });
     }
 
     fn pps(&mut self, ac: &Aircraft, p: (i32, i32), state: &SituState, layout: &mut Layout) {
@@ -548,7 +779,7 @@ impl Painter<'_> {
         self.text(x, y, &plan.tracking_id, Face::EuroScope, TAG_FONT, color);
     }
 
-    fn bravo(&mut self, ac: &Aircraft, p: (i32, i32), layout: &mut Layout) {
+    fn bravo(&mut self, ac: &Aircraft, p: (i32, i32), state: &SituState, layout: &mut Layout) {
         let (x, y) = (p.0 + self.k(10), p.1 - self.k(7));
         let right = self.altitude_and_rate(ac, x, y, YELLOW);
         layout.regions.push(HitRegion {
@@ -556,6 +787,21 @@ impl Painter<'_> {
             callsign: ac.callsign().to_owned(),
             part: Part::Altitude,
         });
+        // A highlighted destination shows under the altitude, overlapping
+        // it by two pixels.
+        if ac
+            .plan
+            .is_some_and(|f| state.dest_highlighted(&f.destination))
+        {
+            let text = destination_label(ac, state, dest_panel_mode(state));
+            let (x, y) = (p.0 + self.k(38), y + self.cell(TAG_FONT) - self.k(2));
+            let right = self.text(x, y, &text, Face::EuroScope, TAG_FONT, WHITE);
+            layout.regions.push(HitRegion {
+                rect: [x, y, right, y + self.cell(TAG_FONT)],
+                callsign: ac.callsign().to_owned(),
+                part: Part::Destination,
+            });
+        }
     }
 
     fn uncorrelated(&mut self, ac: &Aircraft, p: (i32, i32), layout: &mut Layout) {
@@ -734,14 +980,17 @@ impl Painter<'_> {
         );
         region([ax, y3, right, y4], Part::AircraftType);
         let x = right + self.k(10);
-        let right = self.text(
-            x,
-            y3,
-            &plan.destination,
-            Face::EuroScope,
-            TAG_FONT,
-            tint(YELLOW),
-        );
+        let highlighted = state.dest_highlighted(&plan.destination);
+        let (mode, color) = if highlighted {
+            (dest_panel_mode(state), tint(WHITE))
+        } else {
+            (
+                state.dest_label.get(&cs).copied().unwrap_or(0),
+                tint(YELLOW),
+            )
+        };
+        let label = destination_label(ac, state, mode);
+        let right = self.text(x, y3, &label, Face::EuroScope, TAG_FONT, color);
         region([x, y3, right, y4], Part::Destination);
 
         // Line 4: controller remarks, without the SFI prefix.
@@ -876,6 +1125,8 @@ fn vertical(p: (i32, i32), connector_y: i32, area: f64) -> i32 {
 pub struct MenuInfo {
     /// Aircraft under my jurisdiction.
     pub jurisdiction: usize,
+    /// Position IDs the quick look panel offers.
+    pub cjs: Vec<String>,
     /// Nautical miles across the radar area.
     pub range_nm: f64,
     pub px_per_nm: f64,
@@ -898,7 +1149,239 @@ pub fn draw_menu_bar(
         layout,
     };
     m.background([0, 0, width, MENU_HEIGHT]);
+    match state.bar_menu {
+        Some(BarMenu::AltFilter) => alt_filter_menu(&mut m, state),
+        Some(BarMenu::Halo) => halo_menu(&mut m, state),
+        Some(BarMenu::Ptl) => ptl_menu(&mut m, state),
+        None => main_layer(&mut m, state, info),
+    }
+    if state.setup_open {
+        m.panel([0, 0, 305, 175]);
+        m.text_centred([240, 63, 45, 15], "Big ACID");
+        m.check([225, 66], state.big_acid, MenuButton::SetupBigAcid);
+        m.button(
+            [245, 170, 50, 20],
+            "Close",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::SetupClose),
+        );
+    }
+    if state.dest_open {
+        m.panel([218, 0, 330, 90]);
+        let slots = [(228, 36), (228, 62), (283, 36), (283, 62), (338, 83)];
+        for (i, (x, y)) in slots.into_iter().enumerate() {
+            m.check([x, y], state.dest[i].on, MenuButton::DestOn(i));
+            m.field(
+                [x + 15, y - 2, 32, 15],
+                &state.dest[i].icao,
+                MenuButton::DestIcao(i),
+            );
+        }
+        m.check([398, 36], state.dest_dme, MenuButton::DestDme);
+        m.text_centred([403, 25, 40, 30], "DME");
+        m.check([448, 36], state.dest_est, MenuButton::DestEst);
+        m.text_centred([451, 25, 40, 30], "EST");
+        m.check([398, 62], state.dest_vfr, MenuButton::DestVfr);
+        m.text_centred([403, 51, 40, 30], "VFR");
+        m.button(
+            [488, 90, 40, 20],
+            "Close",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::DestClose),
+        );
+        m.button(
+            [398, 78, 80, 20],
+            "Clear All Dest",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::DestClearAll),
+        );
+    }
+    if state.quick_look_open {
+        m.panel([306, 0, 670, 60]);
+        m.button(
+            [900, 30, 70, 23],
+            "Close",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::QuickLookClose),
+        );
+        m.button(
+            [828, 30, 70, 23],
+            "Clear All",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::QuickLookClearAll),
+        );
+        m.button(
+            [828, 55, 70, 23],
+            "Select All",
+            false,
+            MENU_TEXT,
+            Some(MenuButton::QuickLookSelectAll),
+        );
+        let (mut dx, mut dy) = (0, 0);
+        for (i, id) in info.cjs.iter().enumerate() {
+            m.check(
+                [317 + dx, 12 + dy],
+                state.quick_look.contains(id),
+                MenuButton::QuickLookCjs(i),
+            );
+            m.text_left([330 + dx, 11 + dy, 20, 10], id);
+            dx += 38;
+            if dx >= 440 {
+                dx = 0;
+                dy += 26;
+            }
+        }
+    }
+}
 
+/// The Alt Filter submenu: Cancel, Clear Filter, OK and the two limits.
+fn alt_filter_menu(m: &mut Menu, state: &SituState) {
+    let (x, y) = (10, 6);
+    m.button(
+        [x, y, 50, 46],
+        "Cancel",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::AltFilterCancel),
+    );
+    // VATCANSitu draws Clear Filter but gives it nothing to do.
+    m.button([x + 52, y, 50, 46], "", false, MENU_TEXT, None);
+    m.text_centred([x + 52, y + 12, 50, 15], "Clear");
+    m.text_centred([x + 52, y + 22, 50, 15], "Filter");
+    m.button(
+        [x + 104, y, 50, 46],
+        "OK",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::AltFilterOk),
+    );
+    let (x, y) = (x + 144, y + 6);
+    m.text_centred([x, y, 55, 15], "Top:");
+    m.field(
+        [x + 45, y, 25, 15],
+        &three_digits(state.filter_high),
+        MenuButton::AltFilterTop,
+    );
+    m.text_centred([x, y + 20, 55, 15], "Base:");
+    m.field(
+        [x + 45, y + 20, 25, 15],
+        &three_digits(state.filter_low),
+        MenuButton::AltFilterBase,
+    );
+}
+
+/// The halo submenu; while it is open, clicking a target toggles its halo.
+fn halo_menu(m: &mut Menu, state: &SituState) {
+    let (x, y) = (10, 6);
+    m.button(
+        [x, y, 70, 46],
+        "Close",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::HaloClose),
+    );
+    m.button(
+        [x + 72, y, 70, 46],
+        "",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::HaloClearAll),
+    );
+    m.text_centred([x + 72, y + 12, 70, 15], "Clear All");
+    m.text_centred([x + 72, y + 22, 70, 15], "Halos");
+    m.text_centred([x + 144, y, 220, 13], "Halo Radius - nm");
+    for (i, r) in HALO_RADII.into_iter().enumerate() {
+        m.button(
+            [x + 164 + 22 * i as i32, y + 13, 20, 15],
+            &r.to_string(),
+            r == state.halo_radius_nm,
+            MENU_TEXT,
+            Some(MenuButton::HaloRadius(r)),
+        );
+    }
+    m.button(
+        [370, y, 70, 46],
+        "",
+        state.halo_cursor,
+        MENU_TEXT,
+        Some(MenuButton::HaloCursor),
+    );
+    m.text_centred([370, y + 12, 70, 15], "Display");
+    m.text_centred([370, y + 22, 70, 15], "Halo Cursor");
+    m.text_centred([460, y, 200, 15], "Toggle Halo cursor ON - OFF.");
+    m.text_centred([460, y + 16, 200, 15], "Select a Halo Radius.");
+    m.text_centred(
+        [460, y + 32, 200, 15],
+        "Click on target to toggle Halo ON - OFF.",
+    );
+}
+
+/// The PTL submenu; while it is open, clicking a target toggles its PTL.
+fn ptl_menu(m: &mut Menu, state: &SituState) {
+    let (x, y) = (10, 6);
+    m.button(
+        [x, y, 70, 46],
+        "Close",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::PtlClose),
+    );
+    m.button(
+        [x + 72, y, 70, 46],
+        "",
+        false,
+        MENU_TEXT,
+        Some(MenuButton::PtlClearAll),
+    );
+    m.text_centred([x + 72, y + 12, 70, 15], "Clear All");
+    m.text_centred([x + 72, y + 22, 70, 15], "PTLs");
+    m.button(
+        [x + 144, y, 70, 46],
+        "PTL All",
+        state.ptl_all,
+        MENU_TEXT,
+        Some(MenuButton::PtlAll),
+    );
+    // Drawn by VATCANSitu without a function.
+    m.button([x + 216, y, 70, 23], "Uncorr", false, MENU_TEXT, None);
+    m.button([x + 216, y + 23, 70, 23], "Timeout", false, MENU_TEXT, None);
+    let x = x + 288;
+    m.text_centred([x, y, 250, 15], "PTL Length - Minutes");
+    for (i, len) in PTL_LENGTHS.into_iter().enumerate() {
+        let (col, row) = (i as i32 % 10, i as i32 / 10);
+        m.button(
+            [x + 12 + 22 * col, y + 15 + 15 * row, 20, 15],
+            &len.to_string(),
+            len == state.ptl_minutes,
+            MENU_TEXT,
+            Some(MenuButton::PtlLength(len)),
+        );
+    }
+    m.button(
+        [540, y, 35, 46],
+        "WB",
+        state.ptl_wb,
+        MENU_TEXT,
+        Some(MenuButton::PtlWb),
+    );
+    m.button(
+        [577, y, 35, 46],
+        "EB",
+        state.ptl_eb,
+        MENU_TEXT,
+        Some(MenuButton::PtlEb),
+    );
+    m.text_centred([610, y, 150, 15], "Click on targets to toggle");
+    m.text_centred([610, y + 16, 150, 15], "PTL ON-OFF.");
+}
+
+/// The menu bar's normal contents.
+fn main_layer(m: &mut Menu, state: &SituState, info: &MenuInfo) {
     let x0 = 8;
     m.centred_text([x0, 14, x0 + 42, 29], &info.jurisdiction.to_string());
     m.button([x0 + 50, 6, 43, 23], "Tag HL", false, MENU_TEXT, None);
@@ -1006,7 +1489,7 @@ pub fn draw_menu_bar(
     m.button(
         [916, 31, 55, 23],
         "Qck Look",
-        false,
+        !state.quick_look.is_empty(),
         MENU_TEXT,
         Some(MenuButton::QuickLook),
     );
@@ -1215,6 +1698,38 @@ impl Menu<'_> {
         self.label([l + 1, t + 1, r - 1, b - 1], text, MENU_TEXT, false);
     }
 
+    /// A panel over the menu bar, which takes clicks on its background.
+    fn panel(&mut self, rect: [i32; 4]) {
+        self.background(rect);
+        let r = self.rect(rect);
+        self.layout.buttons.push((r, MenuButton::Panel));
+    }
+
+    /// `MakeText`: centred in `[x, y, w, h]`.
+    fn text_centred(&mut self, rect: [i32; 4], text: &str) {
+        let r = self.rect(rect);
+        self.label(r, text, MENU_TEXT, true);
+    }
+
+    /// `MakeTextLeft`.
+    fn text_left(&mut self, rect: [i32; 4], text: &str) {
+        let r = self.rect(rect);
+        self.label(r, text, MENU_TEXT, false);
+    }
+
+    /// A 10 by 10 check box: a small button, pressed when ticked.
+    fn check(&mut self, [x, y]: [i32; 2], on: bool, action: MenuButton) {
+        self.button([x, y, 10, 10], "", on, MENU_TEXT, Some(action));
+    }
+
+    /// `MakeField`: a sunken box with the value on the left; clicking it
+    /// edits the value.
+    fn field(&mut self, rect: [i32; 4], text: &str, action: MenuButton) {
+        self.dropdown(rect, text);
+        let r = self.rect(rect);
+        self.layout.buttons.push((r, action));
+    }
+
     fn centred_text(&mut self, rect: [i32; 4], text: &str) {
         let rect = [
             self.k(rect[0]),
@@ -1421,6 +1936,48 @@ mod tests {
     }
 
     #[test]
+    fn ptl_and_halo_draw_on_request() {
+        let s = store(Some(plan("ACA1", FlightPlanState::Assumed)), target("ACA1"));
+        let base = render(&s, &SituState::default()).0.items.len();
+        let state = SituState {
+            ptl_all: true,
+            ..Default::default()
+        };
+        let (list, _, p) = render(&s, &state);
+        assert_eq!(list.items.len(), base + 1);
+        let line = list.items.iter().find_map(|i| match i {
+            Item::Pen { points, color, .. } if *color == PTL_GREEN => Some(points.clone()),
+            _ => None,
+        });
+        // 450 kt for 3 minutes is 22.5 NM.
+        let line = line.expect("a PTL");
+        assert_eq!(line[0], [p.0, p.1]);
+        assert_ne!(line[1], line[0]);
+        let mut state = SituState::default();
+        state.halos.insert("ACA1".into());
+        assert_eq!(render(&s, &state).0.items.len(), base + 1);
+    }
+
+    #[test]
+    fn destination_suffix_follows_the_mode() {
+        let mut p = plan("ACA1", FlightPlanState::Assumed);
+        p.distance_to_destination_nm = 225.0;
+        let s = store(Some(p), target("ACA1"));
+        let mut state = SituState {
+            utc_seconds: 10 * 3600,
+            ..Default::default()
+        };
+        let track = s.track("ACA1").unwrap();
+        let ac = Aircraft::new(track, &s, &state).unwrap();
+        assert_eq!(destination_label(&ac, &state, 0), "CYYZ");
+        assert_eq!(destination_label(&ac, &state, 1), "CYYZ-225");
+        assert_eq!(destination_label(&ac, &state, 3), "CYYZ-225-10:30");
+        state.airports.insert("CYYZ".into(), CENTER);
+        let ac = Aircraft::new(track, &s, &state).unwrap();
+        assert_eq!(destination_label(&ac, &state, 1), "CYYZ-0");
+    }
+
+    #[test]
     fn menu_bar_buttons_are_clickable() {
         let mut list = DisplayList::default();
         let mut layout = Layout::default();
@@ -1437,6 +1994,7 @@ mod tests {
             // Short enough to fit the box in any font; longer names are
             // clipped, and CI runners have no Segoe UI.
             map_name: "CZUL".into(),
+            ..Default::default()
         };
         draw_menu_bar(&mut list, 1400, 1.0, &state, &info, &mut layout);
         let texts: Vec<&str> = list.texts().collect();

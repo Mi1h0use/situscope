@@ -32,6 +32,8 @@ pub enum MenuAction {
     /// `v`, `r` or `t`.
     CommType(char),
     Decorrelate,
+    /// Opens EuroScope's flight plan dialog.
+    FlightPlan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +91,7 @@ impl Entry {
 
 /// The aircraft menu's entries, bottom to top. Entries that open
 /// VATCANSitu windows not built yet (Controller Remarks, Point Out, Direct
-/// To, Flight Plan) are left out rather than shown dead.
+/// To) are left out rather than shown dead.
 pub fn entries(ac: &Aircraft, store: &TrafficStore) -> Vec<Entry> {
     let mut out = Vec::new();
     let plan = ac.plan;
@@ -97,6 +99,7 @@ pub fn entries(ac: &Aircraft, store: &TrafficStore) -> Vec<Entry> {
         out.push(Entry::new("DE Corr", MenuAction::Decorrelate));
         out.push(Entry::sub("Mod SFI", Submenu::ModSfi));
         out.push(Entry::sub("Comm. Type", Submenu::CommType));
+        out.push(Entry::new("Flight Plan", MenuAction::FlightPlan));
         let handoff_pending = plan.is_some_and(|p| !p.handoff_target_id.is_empty());
         if handoff_pending {
             out.push(Entry::new("H/O Recall", MenuAction::Assume));
@@ -118,6 +121,7 @@ pub fn entries(ac: &Aircraft, store: &TrafficStore) -> Vec<Entry> {
         out.push(Entry::new("Release", MenuAction::Release));
     } else {
         out.push(Entry::new("DE Corr", MenuAction::Decorrelate));
+        out.push(Entry::new("Flight Plan", MenuAction::FlightPlan));
         if plan.is_none_or(|p| p.tracking_id.is_empty()) {
             out.push(Entry::new("Take Jurisdiction", MenuAction::Assume));
         }
