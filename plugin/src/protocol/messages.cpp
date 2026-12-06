@@ -597,6 +597,9 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         out.kind = *type == "set_assigned_speed" ? Kind::SetAssignedSpeed
                    : *type == "set_assigned_mach" ? Kind::SetAssignedMach
                                                   : Kind::SetAssignedHeading;
+    } else if (*type == "correlate") {
+        if (const std::string* target = field("target")) out.to = toLatin1(*target);
+        out.kind = Kind::Correlate;
     } else if (*type == "set_direct_to") {
         const std::string* point = field("point");
         if (!point || point->size() > 16) {

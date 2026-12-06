@@ -52,6 +52,7 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"set_assigned_mach","id":16,"callsign":"ACA123","mach":78}
 {"type":"set_assigned_heading","id":17,"callsign":"ACA123","heading":270}
 {"type":"set_direct_to","id":18,"callsign":"ACA123","point":"KANUR"}
+{"type":"correlate","id":19,"callsign":"ACA123","target":"ACA123"}
 {"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
@@ -67,7 +68,9 @@ digits. `set_final_altitude` sets the controller's final level (RFL).
 `set_assigned_speed` (knots), `set_assigned_mach` (Mach times 100) and
 `set_assigned_heading` (degrees) set the controller-assigned values; 0 clears.
 `set_direct_to` clears the aircraft direct to a point of its route; an
-empty `point` clears the direct.
+empty `point` clears the direct. `correlate` links the flight plan to the
+radar target named by `target` (the flight plan's own callsign when left
+out).
 `amend_flight_plan` changes only the fields it carries (`rules`,
 `aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
 `altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,

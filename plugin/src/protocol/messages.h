@@ -170,12 +170,14 @@ struct Command {
         SetAssignedMach,
         SetAssignedHeading,
         SetDirectTo,
+        Correlate,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
     std::uint64_t id = 0;
     std::string callsign;
-    std::string to;       // HandoffInitiate
+    std::string to;       // HandoffInitiate; Correlate: the radar target
+                          // callsign, empty for the flight plan's own
     int altitudeFt = 0;   // SetClearedAltitude
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
                           // SetGroundState; SetSquawk; SetDirectTo: point

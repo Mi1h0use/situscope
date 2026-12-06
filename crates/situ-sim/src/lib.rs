@@ -436,6 +436,15 @@ impl Generator {
                 a.uncorrelated = true;
                 Ok(())
             }
+            // Simulated targets only ever match their own flight plan.
+            ClientMessage::Correlate(c) => {
+                if c.target.is_empty() || c.target == c.callsign {
+                    a.uncorrelated = false;
+                    Ok(())
+                } else {
+                    Err(format!("no radar target {}", c.target))
+                }
+            }
             ClientMessage::SetGroundState(c) => {
                 if !situ_proto::GROUND_STATES.contains(&c.state.as_str()) {
                     Err(format!("unknown ground state {}", c.state))
@@ -817,6 +826,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uncorrelate_and_correlate() {
+        use situ_proto::{AircraftCommand, Correlate};
+        let mut sim = Generator::new(7, 10);
+        let callsign = sim.aircraft[0].callsign.clone();
+        let id = 1;
+        let uncorrelate = ClientMessage::Uncorrelate(AircraftCommand {
+            id,
+            callsign: callsign.clone(),
+        });
+        assert_eq!(sim.apply(&uncorrelate).0, Ok(()));
+        assert!(sim.aircraft[0].uncorrelated);
+        let correlate = |target: &str| {
+            ClientMessage::Correlate(Correlate {
+                id,
+                callsign: callsign.clone(),
+                target: target.into(),
+            })
+        };
+        assert!(sim.apply(&correlate("OTHER")).0.is_err());
+        assert_eq!(sim.apply(&correlate("")).0, Ok(()));
+        assert!(!sim.aircraft[0].uncorrelated);
+    }
+
+    #[test]
     fn direct_to_a_route_point() {
         let mut sim = Generator::new(7, 10);
         let a = &sim.aircraft[0];
@@ -839,7 +872,7 @@ mod tests {
             (point.as_str(), 1)
         );
         assert!(sim.apply(&direct("NOWHERE")).0.is_err());
-        sim.apply(&direct(""));
+        assert_eq!(sim.apply(&direct("")).0, Ok(()));
         assert_eq!(sim.aircraft[0].plan.route_assigned_index, -1);
     }
 

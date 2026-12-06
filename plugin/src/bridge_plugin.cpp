@@ -267,6 +267,12 @@ std::string BridgePlugin::execute(const Command& cmd) {
             return fp.GetControllerAssignedData().SetAssignedHeading(cmd.value)
                        ? ""
                        : "EuroScope refused the heading";
+        case Kind::Correlate: {
+            const std::string& target = cmd.to.empty() ? cmd.callsign : cmd.to;
+            CRadarTarget rt = RadarTargetSelect(target.c_str());
+            if (!rt.IsValid()) return "no radar target " + target;
+            return fp.CorrelateWithRadarTarget(rt) ? "" : "EuroScope refused to correlate";
+        }
         case Kind::SetDirectTo:
             return fp.GetControllerAssignedData().SetDirectToPointName(cmd.text.c_str())
                        ? ""

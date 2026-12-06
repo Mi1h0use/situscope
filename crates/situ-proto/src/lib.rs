@@ -537,6 +537,8 @@ pub enum ClientMessage {
     /// Clears the aircraft direct to a point of its route; an empty point
     /// clears the direct.
     SetDirectTo(SetDirectTo),
+    /// Links a flight plan to a radar target.
+    Correlate(Correlate),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -561,6 +563,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedMach(c) => Some(c.id),
             ClientMessage::SetAssignedHeading(c) => Some(c.id),
             ClientMessage::SetDirectTo(c) => Some(c.id),
+            ClientMessage::Correlate(c) => Some(c.id),
             ClientMessage::AmendFlightPlan(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -586,6 +589,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedMach(c) => Some(&c.callsign),
             ClientMessage::SetAssignedHeading(c) => Some(&c.callsign),
             ClientMessage::SetDirectTo(c) => Some(&c.callsign),
+            ClientMessage::Correlate(c) => Some(&c.callsign),
             ClientMessage::AmendFlightPlan(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
             ClientMessage::Hello(_) | ClientMessage::Unknown => None,
@@ -690,6 +694,16 @@ pub struct SetDirectTo {
     pub id: u64,
     pub callsign: String,
     pub point: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Correlate {
+    pub id: u64,
+    /// The flight plan.
+    pub callsign: String,
+    /// The radar target's callsign; empty for the flight plan's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
 }
 
 /// Flight plan fields to change; fields left out stay as they are.
