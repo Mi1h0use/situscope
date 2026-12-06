@@ -16,11 +16,25 @@
 #include <chrono>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "EuroScopePlugIn.h"
 #include "net/server.h"
 
 namespace situ {
+
+class BridgePlugin;
+
+// A radar screen that draws nothing. EuroScope only runs another plug-in's
+// tag function from a radar screen, so the bridge keeps one per display.
+class HelperScreen : public EuroScopePlugIn::CRadarScreen {
+public:
+    explicit HelperScreen(BridgePlugin& owner) : owner_(owner) {}
+    void OnAsrContentToBeClosed() override;
+
+private:
+    BridgePlugin& owner_;
+};
 
 class BridgePlugin : public EuroScopePlugIn::CPlugIn {
 public:
@@ -37,6 +51,11 @@ public:
     void OnTimer(int counter) override;
     void OnAirportRunwayActivityChanged() override;
     bool OnCompileCommand(const char* commandLine) override;
+    EuroScopePlugIn::CRadarScreen* OnRadarScreenCreated(const char* displayName,
+                                                       bool needRadarContent, bool geoReferenced,
+                                                       bool canBeSaved,
+                                                       bool canBeCreated) override;
+    void screenClosed(HelperScreen* screen);
 
 private:
     void startServer();
@@ -61,6 +80,8 @@ private:
     std::string bindAddress_;
     bool listening_ = false;
     bool readOnly_ = false;
+    // Live helper screens, newest last; EuroScope owns them.
+    std::vector<HelperScreen*> screens_;
 };
 
 }  // namespace situ

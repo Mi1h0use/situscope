@@ -137,6 +137,12 @@ int main() {
     CHECK(situ::parseCommand(R"({"type":"push_strip","id":37,"callsign":"A","to":"TOR_CTR"})", cmd,
                              error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::PushStrip && cmd.to == "TOR_CTR");
+    CHECK(situ::parseCommand(
+              R"({"type":"run_plugin_function","id":39,"callsign":"A","plugin":"CCAMS","function":871})",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::RunPluginFunction && cmd.to == "CCAMS" && cmd.value == 871);
+    CHECK(situ::parseCommand(R"({"type":"run_plugin_function","id":40,"callsign":"A"})", cmd,
+                             error) == ParseResult::Invalid);
     CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":28,"callsign":"A"})", cmd, error) ==
           ParseResult::Invalid);
     CHECK(situ::parseCommand(

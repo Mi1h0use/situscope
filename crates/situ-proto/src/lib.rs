@@ -579,6 +579,10 @@ pub enum ClientMessage {
     SetStripAnnotation(SetStripAnnotation),
     /// Sends the flight strip to another controller.
     PushStrip(PushStrip),
+    /// Runs a tag function of another EuroScope plug-in (or EuroScope's own)
+    /// as if the aircraft's tag were clicked. Success only means it was
+    /// started; the effect shows in later flight plan updates.
+    RunPluginFunction(RunPluginFunction),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -598,6 +602,7 @@ impl ClientMessage {
             ClientMessage::Coordinate(c) => Some(c.id),
             ClientMessage::SetStripAnnotation(c) => Some(c.id),
             ClientMessage::PushStrip(c) => Some(c.id),
+            ClientMessage::RunPluginFunction(c) => Some(c.id),
             ClientMessage::SetCommType(c) => Some(c.id),
             ClientMessage::Handoff(c) => Some(c.id),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => Some(c.id),
@@ -628,6 +633,7 @@ impl ClientMessage {
             ClientMessage::Coordinate(c) => Some(&c.callsign),
             ClientMessage::SetStripAnnotation(c) => Some(&c.callsign),
             ClientMessage::PushStrip(c) => Some(&c.callsign),
+            ClientMessage::RunPluginFunction(c) => Some(&c.callsign),
             ClientMessage::SetCommType(c) => Some(&c.callsign),
             ClientMessage::Handoff(c) => Some(&c.callsign),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => {
@@ -793,6 +799,19 @@ pub struct PushStrip {
     /// The controller, by callsign.
     pub to: String,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct RunPluginFunction {
+    pub id: u64,
+    pub callsign: String,
+    /// The plug-in's name, e.g. `CCAMS`; empty for EuroScope's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
+    pub function: i32,
+}
+
+/// CCAMS's "Auto assign squawk" tag function.
+pub const CCAMS_AUTO_ASSIGN: i32 = 871;
 
 /// Flight plan fields to change; fields left out stay as they are.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

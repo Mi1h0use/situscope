@@ -190,19 +190,21 @@ struct Command {
         RefuseCoordination,
         SetStripAnnotation,
         PushStrip,
+        RunPluginFunction,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
     std::uint64_t id = 0;
     std::string callsign;
-    std::string to;       // HandoffInitiate, PushStrip; Correlate: the radar target
+    std::string to;       // HandoffInitiate, PushStrip; RunPluginFunction: the
+                          // plug-in, empty for EuroScope; Correlate: the radar target
                           // callsign, empty for the flight plan's own
     int altitudeFt = 0;   // SetClearedAltitude; Coordinate (0 for the point only)
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
                           // SetGroundState; SetSquawk; SetDirectTo, Coordinate: point
                           // name, empty to clear
     bool cleared = false; // SetCleared
-    int value = 0;        // SetStripAnnotation: index 0-8;
+    int value = 0;        // SetStripAnnotation: index 0-8; RunPluginFunction: id;
                           // SetAssignedSpeed (kt), SetAssignedMach (x100),
                           // SetAssignedHeading (degrees); 0 clears
     // AmendFlightPlan: only the fields present in the command are changed.

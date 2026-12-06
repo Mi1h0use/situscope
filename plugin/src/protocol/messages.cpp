@@ -633,6 +633,15 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         }
         out.text = toLatin1(*text);
         out.kind = Kind::SetStripAnnotation;
+    } else if (*type == "run_plugin_function") {
+        const std::string* plugin = field("plugin");
+        const std::string* function = field("function");
+        if (!function || !signedNumber(*function, out.value) || out.value < 0) {
+            error = "missing or invalid function";
+            return ParseResult::Invalid;
+        }
+        if (plugin) out.to = toLatin1(*plugin);
+        out.kind = Kind::RunPluginFunction;
     } else if (*type == "push_strip") {
         const std::string* to = field("to");
         if (!to || to->empty()) {

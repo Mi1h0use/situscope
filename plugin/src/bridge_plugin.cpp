@@ -197,6 +197,25 @@ void BridgePlugin::runCommands() {
     }
 }
 
+void HelperScreen::OnAsrContentToBeClosed() {
+    owner_.screenClosed(this);
+    delete this;
+}
+
+CRadarScreen* BridgePlugin::OnRadarScreenCreated(const char*, bool, bool, bool, bool) {
+    screens_.push_back(new HelperScreen(*this));
+    return screens_.back();
+}
+
+void BridgePlugin::screenClosed(HelperScreen* screen) {
+    for (auto it = screens_.begin(); it != screens_.end(); ++it) {
+        if (*it == screen) {
+            screens_.erase(it);
+            return;
+        }
+    }
+}
+
 // Returns why the command failed, or nothing.
 std::string BridgePlugin::execute(const Command& cmd) {
     CFlightPlan fp = FlightPlanSelect(cmd.callsign.c_str());
@@ -289,6 +308,19 @@ std::string BridgePlugin::execute(const Command& cmd) {
                                                                           cmd.text.c_str())
                        ? ""
                        : "EuroScope refused the annotation";
+        case Kind::RunPluginFunction: {
+            // Runs as if the tag were clicked; most functions act on the ASEL.
+            // Whether it worked only shows later in the flight plan.
+            if (screens_.empty()) return "no EuroScope display open";
+            SetASELAircraft(fp);
+            POINT pt{0, 0};
+            RECT area{0, 0, 0, 0};
+            screens_.back()->StartTagFunction(cmd.callsign.c_str(), nullptr, 0,
+                                              cmd.callsign.c_str(),
+                                              cmd.to.empty() ? nullptr : cmd.to.c_str(),
+                                              cmd.value, pt, area);
+            return "";
+        }
         case Kind::PushStrip:
             fp.PushFlightStrip(cmd.to.c_str());
             return "";

@@ -497,6 +497,17 @@ impl Generator {
                     Err("no coordination asked of you".into())
                 }
             }
+            // Stands in for CCAMS: a code nobody else has.
+            ClientMessage::RunPluginFunction(c)
+                if c.plugin == "CCAMS" && c.function == situ_proto::CCAMS_AUTO_ASSIGN =>
+            {
+                plan.assigned_squawk = format!("{:04o}", 0o4000 + self.rng.next() % 0o1000);
+                Ok(())
+            }
+            ClientMessage::RunPluginFunction(c) => Err(format!(
+                "no function {} in plug-in {}",
+                c.function, c.plugin
+            )),
             ClientMessage::SetStripAnnotation(c) => {
                 let i = usize::from(c.index);
                 if i > 8 {
@@ -964,6 +975,24 @@ mod tests {
         assert_eq!(sim.apply(&annotate(2, "")).0, Ok(()));
         assert!(sim.aircraft[0].plan.strip_annotations.is_empty());
         assert!(sim.apply(&annotate(9, "X")).0.is_err());
+    }
+
+    #[test]
+    fn ccams_auto_assign_gives_a_new_code() {
+        let mut sim = Generator::new(7, 10);
+        let callsign = sim.aircraft[0].callsign.clone();
+        let before = sim.aircraft[0].plan.assigned_squawk.clone();
+        let run = |plugin: &str| {
+            ClientMessage::RunPluginFunction(situ_proto::RunPluginFunction {
+                id: 1,
+                callsign: callsign.clone(),
+                plugin: plugin.into(),
+                function: situ_proto::CCAMS_AUTO_ASSIGN,
+            })
+        };
+        assert_eq!(sim.apply(&run("CCAMS")).0, Ok(()));
+        assert_ne!(sim.aircraft[0].plan.assigned_squawk, before);
+        assert!(sim.apply(&run("Other")).0.is_err());
     }
 
     #[test]

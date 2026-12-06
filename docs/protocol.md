@@ -59,6 +59,7 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"refuse_coordination","id":22,"callsign":"ACA123"}
 {"type":"set_strip_annotation","id":23,"callsign":"ACA123","index":0,"text":"PO TFC"}
 {"type":"push_strip","id":24,"callsign":"ACA123","to":"TOR_CTR"}
+{"type":"run_plugin_function","id":26,"callsign":"ACA123","plugin":"CCAMS","function":871}
 {"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
@@ -83,7 +84,11 @@ in the flight plan's `entry` / `exit` states. `accept_coordination` and
 `refuse_coordination` answer a request made to me. `set_strip_annotation`
 sets flight strip annotation `index` (0 to 8) and `push_strip` sends the
 strip to controller `to`; VATCANSitu's point out is annotation 0 set to
-`PO <message>`, then a push.
+`PO <message>`, then a push. `run_plugin_function` makes the aircraft the
+ASEL and runs tag function `function` of plug-in `plugin` (EuroScope's own
+when `plugin` is left out), as a click on its tag would; it needs a radar
+display open in EuroScope. Success only means the function was started:
+its effect, such as a squawk from CCAMS, arrives in later updates.
 `amend_flight_plan` changes only the fields it carries (`rules`,
 `aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
 `altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,
