@@ -261,9 +261,15 @@ std::string BridgePlugin::execute(const Command& cmd) {
                        ? ""
                        : "EuroScope refused the speed";
         case Kind::SetAssignedMach:
-            return fp.GetControllerAssignedData().SetAssignedMach(cmd.value)
+            // Sent in thousandths, the way EuroScope gives it back (see
+            // publishFlightPlan).
+            return fp.GetControllerAssignedData().SetAssignedMach(cmd.value * 10)
                        ? ""
                        : "EuroScope refused the Mach number";
+        case Kind::SetAssignedRate:
+            return fp.GetControllerAssignedData().SetAssignedRate(cmd.value)
+                       ? ""
+                       : "EuroScope refused the rate";
         case Kind::SetAssignedHeading:
             return fp.GetControllerAssignedData().SetAssignedHeading(cmd.value)
                        ? ""
@@ -413,6 +419,7 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
     while (!f.stripAnnotations.empty() && f.stripAnnotations.back().empty())
         f.stripAnnotations.pop_back();
     f.assignedSpeedKt = assigned.GetAssignedSpeed();
+    f.assignedRateFpm = assigned.GetAssignedRate();
     // The SDK says "x100" but gives 750 as its example for M.75; no
     // aircraft here flies M1.0, so a three-digit value is thousandths.
     int mach = assigned.GetAssignedMach();

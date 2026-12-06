@@ -334,6 +334,7 @@ std::string toLine(const FlightPlan& f) {
     if (!f.stripAnnotations.empty()) o.strList("strip_annotations", f.stripAnnotations);
     if (f.assignedSpeedKt > 0) o.integer("assigned_speed_kt", f.assignedSpeedKt);
     if (f.assignedMach > 0) o.integer("assigned_mach", f.assignedMach);
+    if (f.assignedRateFpm > 0) o.integer("assigned_rate_fpm", f.assignedRateFpm);
     if (f.sectorEntryMinutes >= 0) o.integer("sector_entry_minutes", f.sectorEntryMinutes);
     if (f.sectorExitMinutes >= 0) o.integer("sector_exit_minutes", f.sectorExitMinutes);
     if (f.distanceToDestinationNm >= 0) {
@@ -647,6 +648,13 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
     } else if (*type == "correlate") {
         if (const std::string* target = field("target")) out.to = toLatin1(*target);
         out.kind = Kind::Correlate;
+    } else if (*type == "set_assigned_rate") {
+        const std::string* rate = field("rate_fpm");
+        if (!rate || !signedNumber(*rate, out.value) || out.value < 0 || out.value > 9999) {
+            error = "missing or invalid rate_fpm";
+            return ParseResult::Invalid;
+        }
+        out.kind = Kind::SetAssignedRate;
     } else if (*type == "set_direct_to") {
         const std::string* point = field("point");
         if (!point || point->size() > 16) {

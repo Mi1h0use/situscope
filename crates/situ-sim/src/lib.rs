@@ -585,6 +585,14 @@ impl Generator {
                     Err("invalid heading".into())
                 }
             }
+            ClientMessage::SetAssignedRate(c) => {
+                if (0..=9999).contains(&c.rate_fpm) {
+                    plan.assigned_rate_fpm = c.rate_fpm;
+                    Ok(())
+                } else {
+                    Err("invalid rate".into())
+                }
+            }
             ClientMessage::SetDirectTo(c) => {
                 if c.point.is_empty() {
                     plan.direct_to.clear();

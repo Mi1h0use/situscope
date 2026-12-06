@@ -107,6 +107,7 @@ fn parses_messages_written_by_the_bridge() {
     assert_eq!(f.route_points[0].lat, None);
     assert_eq!((f.route_calculated_index, f.route_assigned_index), (0, 1));
     assert_eq!(f.strip_annotations, ["PO TFC", "", "R"]);
+    assert_eq!(f.assigned_rate_fpm, 1500);
     let p = f.predicted.as_ref().unwrap();
     assert_eq!(
         (

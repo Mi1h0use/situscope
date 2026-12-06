@@ -55,6 +55,7 @@ struct FlightPlan {
     std::string remarks;
     int assignedSpeedKt = 0;
     int assignedMach = 0;         // x100
+    int assignedRateFpm = 0;      // climb or descent, unsigned
     int sectorEntryMinutes = -1;
     int sectorExitMinutes = -1;
     double distanceToDestinationNm = -1.0;
@@ -181,6 +182,7 @@ struct Command {
         SetAssignedSpeed,
         SetAssignedMach,
         SetAssignedHeading,
+        SetAssignedRate,
         SetDirectTo,
         Correlate,
         Coordinate,

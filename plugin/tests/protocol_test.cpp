@@ -104,6 +104,10 @@ int main() {
     CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":27,"callsign":"A","point":"KANUR"})",
                              cmd, error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::SetDirectTo && cmd.text == "KANUR");
+    CHECK(situ::parseCommand(
+              R"({"type":"set_assigned_rate","id":38,"callsign":"A","rate_fpm":1500})", cmd,
+              error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::SetAssignedRate && cmd.value == 1500);
     CHECK(situ::parseCommand(R"({"type":"correlate","id":29,"callsign":"A","target":"B"})", cmd,
                              error) == ParseResult::Command);
     CHECK(cmd.kind == Kind::Correlate && cmd.to == "B");

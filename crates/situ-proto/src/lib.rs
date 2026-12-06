@@ -240,6 +240,9 @@ pub struct FlightPlan {
     /// Mach number times 100; 0 when none is assigned.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub assigned_mach: i32,
+    /// Climb or descent rate, feet per minute; 0 when none is assigned.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_rate_fpm: i32,
     /// Minutes until the aircraft enters my sectors: 0 when already inside,
     /// -1 when it never enters them or the source does not say.
     #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
@@ -435,6 +438,7 @@ impl Default for FlightPlan {
             remarks: String::new(),
             assigned_speed_kt: 0,
             assigned_mach: 0,
+            assigned_rate_fpm: 0,
             sector_entry_minutes: -1,
             sector_exit_minutes: -1,
             distance_to_destination_nm: -1.0,
@@ -557,6 +561,8 @@ pub enum ClientMessage {
     SetAssignedMach(SetAssignedMach),
     /// Assigns a heading in degrees; 0 clears it.
     SetAssignedHeading(SetAssignedHeading),
+    /// Assigns a climb or descent rate in feet per minute; 0 clears it.
+    SetAssignedRate(SetAssignedRate),
     /// Clears the aircraft direct to a point of its route; an empty point
     /// clears the direct.
     SetDirectTo(SetDirectTo),
@@ -602,6 +608,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedMach(c) => Some(c.id),
             ClientMessage::SetAssignedHeading(c) => Some(c.id),
             ClientMessage::SetDirectTo(c) => Some(c.id),
+            ClientMessage::SetAssignedRate(c) => Some(c.id),
             ClientMessage::Correlate(c) => Some(c.id),
             ClientMessage::AmendFlightPlan(c) => Some(c.id),
             ClientMessage::SetScratchpad(c) => Some(c.id),
@@ -633,6 +640,7 @@ impl ClientMessage {
             ClientMessage::SetAssignedMach(c) => Some(&c.callsign),
             ClientMessage::SetAssignedHeading(c) => Some(&c.callsign),
             ClientMessage::SetDirectTo(c) => Some(&c.callsign),
+            ClientMessage::SetAssignedRate(c) => Some(&c.callsign),
             ClientMessage::Correlate(c) => Some(&c.callsign),
             ClientMessage::AmendFlightPlan(c) => Some(&c.callsign),
             ClientMessage::SetScratchpad(c) => Some(&c.callsign),
@@ -731,6 +739,13 @@ pub struct SetAssignedHeading {
     pub id: u64,
     pub callsign: String,
     pub heading: i32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SetAssignedRate {
+    pub id: u64,
+    pub callsign: String,
+    pub rate_fpm: i32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

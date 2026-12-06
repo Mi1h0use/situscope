@@ -87,6 +87,7 @@ inline std::vector<Sample> sampleMessages() {
     plan.routeCalculatedIndex = 0;
     plan.routeAssignedIndex = 1;
     plan.stripAnnotations = {"PO TFC", "", "R"};
+    plan.assignedRateFpm = 1500;
     plan.predicted = {true, 45.5, -73.25, 12000, 280, 245};
 
     FlightPlan minimal;

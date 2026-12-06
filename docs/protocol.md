@@ -51,6 +51,7 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"set_assigned_speed","id":15,"callsign":"ACA123","speed_kt":250}
 {"type":"set_assigned_mach","id":16,"callsign":"ACA123","mach":78}
 {"type":"set_assigned_heading","id":17,"callsign":"ACA123","heading":270}
+{"type":"set_assigned_rate","id":25,"callsign":"ACA123","rate_fpm":1500}
 {"type":"set_direct_to","id":18,"callsign":"ACA123","point":"KANUR"}
 {"type":"correlate","id":19,"callsign":"ACA123","target":"ACA123"}
 {"type":"coordinate","id":20,"callsign":"ACA123","to":"TOR_CTR","point":"KANUR","altitude_ft":24000}
@@ -71,7 +72,8 @@ below; 0 clears it. An empty `text` clears the scratchpad.
 the scratch pad text is put back afterwards. `set_squawk` takes four octal
 digits. `set_final_altitude` sets the controller's final level (RFL).
 `set_assigned_speed` (knots), `set_assigned_mach` (Mach times 100) and
-`set_assigned_heading` (degrees) set the controller-assigned values; 0 clears.
+`set_assigned_heading` (degrees) and `set_assigned_rate` (feet per minute,
+climb or descent) set the controller-assigned values; 0 clears.
 `set_direct_to` clears the aircraft direct to a point of its route; an
 empty `point` clears the direct. `correlate` links the flight plan to the
 radar target named by `target` (the flight plan's own callsign when left
@@ -133,7 +135,7 @@ target to a flight plan.
  "cleared_altitude_ft":24000,"assigned_squawk":"2301","scratchpad":"",
  "tracking_controller":"MTL_CTR","handoff_target":"TOR_CTR","state":"assumed",
  "tracking_id":"MT","handoff_target_id":"TC","next_controller":"TOR_CTR","capabilities":"L",
- "comm_type":"v","remarks":"...","assigned_speed_kt":250,"assigned_mach":78,
+ "comm_type":"v","remarks":"...","assigned_speed_kt":250,"assigned_mach":78,"assigned_rate_fpm":1500,
  "sector_entry_minutes":0,"sector_exit_minutes":12,"distance_to_destination_nm":271.5}
 ```
 
@@ -147,7 +149,8 @@ of view of the logged-in position.
 `next_controller` is the callsign of the coordinated next controller.
 `capabilities` is the flight plan's equipment letter. `comm_type` is `v`, `r`
 or `t`, the controller-assigned one if set. `assigned_speed_kt` and
-`assigned_mach` (Mach x 100) are omitted when none is assigned.
+`assigned_mach` (Mach x 100) and `assigned_rate_fpm` are omitted when none
+is assigned.
 `sector_entry_minutes` and `sector_exit_minutes` are the times until the
 aircraft enters and leaves the logged-in position's sectors (entry 0 when
 already inside), omitted when it never enters them.
