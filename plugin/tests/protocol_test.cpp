@@ -110,6 +110,19 @@ int main() {
     CHECK(situ::parseCommand(R"({"type":"correlate","id":30,"callsign":"A"})", cmd, error) ==
           ParseResult::Command);
     CHECK(cmd.kind == Kind::Correlate && cmd.to.empty());
+    CHECK(situ::parseCommand(
+              R"({"type":"coordinate","id":31,"callsign":"A","to":"TOR_CTR","point":"KANUR","altitude_ft":24000})",
+              cmd, error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::Coordinate && cmd.to == "TOR_CTR" && cmd.text == "KANUR" &&
+          cmd.altitudeFt == 24000);
+    CHECK(situ::parseCommand(R"({"type":"coordinate","id":32,"callsign":"A","to":"TOR_CTR"})", cmd,
+                             error) == ParseResult::Invalid);
+    CHECK(situ::parseCommand(R"({"type":"accept_coordination","id":33,"callsign":"A"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::AcceptCoordination);
+    CHECK(situ::parseCommand(R"({"type":"refuse_coordination","id":34,"callsign":"A"})", cmd,
+                             error) == ParseResult::Command);
+    CHECK(cmd.kind == Kind::RefuseCoordination);
     CHECK(situ::parseCommand(R"({"type":"set_direct_to","id":28,"callsign":"A"})", cmd, error) ==
           ParseResult::Invalid);
     CHECK(situ::parseCommand(

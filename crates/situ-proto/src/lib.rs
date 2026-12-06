@@ -458,6 +458,9 @@ pub struct Controller {
     pub facility: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Can answer ongoing coordination requests (EuroScope's `<<`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ongoing: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,6 +542,13 @@ pub enum ClientMessage {
     SetDirectTo(SetDirectTo),
     /// Links a flight plan to a radar target.
     Correlate(Correlate),
+    /// Asks another controller to agree a sector entry or exit point and
+    /// level.
+    Coordinate(Coordinate),
+    /// Accepts the coordination another controller asked of me.
+    AcceptCoordination(AircraftCommand),
+    /// Refuses it.
+    RefuseCoordination(AircraftCommand),
     /// Changes flight plan fields and sends the amended plan.
     AmendFlightPlan(Box<Amendment>),
     #[serde(other)]
@@ -552,7 +562,10 @@ impl ClientMessage {
             ClientMessage::Select(c)
             | ClientMessage::Track(c)
             | ClientMessage::Release(c)
-            | ClientMessage::Uncorrelate(c) => Some(c.id),
+            | ClientMessage::Uncorrelate(c)
+            | ClientMessage::AcceptCoordination(c)
+            | ClientMessage::RefuseCoordination(c) => Some(c.id),
+            ClientMessage::Coordinate(c) => Some(c.id),
             ClientMessage::SetCommType(c) => Some(c.id),
             ClientMessage::Handoff(c) => Some(c.id),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => Some(c.id),
@@ -576,7 +589,10 @@ impl ClientMessage {
             ClientMessage::Select(c)
             | ClientMessage::Track(c)
             | ClientMessage::Release(c)
-            | ClientMessage::Uncorrelate(c) => Some(&c.callsign),
+            | ClientMessage::Uncorrelate(c)
+            | ClientMessage::AcceptCoordination(c)
+            | ClientMessage::RefuseCoordination(c) => Some(&c.callsign),
+            ClientMessage::Coordinate(c) => Some(&c.callsign),
             ClientMessage::SetCommType(c) => Some(&c.callsign),
             ClientMessage::Handoff(c) => Some(&c.callsign),
             ClientMessage::SetClearedAltitude(c) | ClientMessage::SetFinalAltitude(c) => {
@@ -704,6 +720,18 @@ pub struct Correlate {
     /// The radar target's callsign; empty for the flight plan's own.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Coordinate {
+    pub id: u64,
+    pub callsign: String,
+    /// The controller asked, by callsign.
+    pub to: String,
+    pub point: String,
+    /// 0 to coordinate the point only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub altitude_ft: i32,
 }
 
 /// Flight plan fields to change; fields left out stay as they are.

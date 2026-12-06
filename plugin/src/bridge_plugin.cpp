@@ -273,6 +273,16 @@ std::string BridgePlugin::execute(const Command& cmd) {
             if (!rt.IsValid()) return "no radar target " + target;
             return fp.CorrelateWithRadarTarget(rt) ? "" : "EuroScope refused to correlate";
         }
+        case Kind::Coordinate:
+            return fp.InitiateCoordination(cmd.to.c_str(), cmd.text.c_str(), cmd.altitudeFt)
+                       ? ""
+                       : "cannot coordinate with " + cmd.to;
+        case Kind::AcceptCoordination:
+            fp.AcceptCoordination();
+            return "";
+        case Kind::RefuseCoordination:
+            fp.RefuseCoordination();
+            return "";
         case Kind::SetDirectTo:
             return fp.GetControllerAssignedData().SetDirectToPointName(cmd.text.c_str())
                        ? ""
@@ -438,6 +448,7 @@ void BridgePlugin::publishController(CController& c) {
     out.frequencyMhz = c.GetPrimaryFrequency();
     out.facility = c.GetFacility();
     out.name = text(c.GetFullName());
+    out.ongoing = c.IsOngoingAble();
     server_.publish(controllerKey(out.callsign), toLine(out), true);
 }
 

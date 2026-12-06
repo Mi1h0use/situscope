@@ -53,6 +53,9 @@ the `commands` capability. Each carries an `id` chosen by the display:
 {"type":"set_assigned_heading","id":17,"callsign":"ACA123","heading":270}
 {"type":"set_direct_to","id":18,"callsign":"ACA123","point":"KANUR"}
 {"type":"correlate","id":19,"callsign":"ACA123","target":"ACA123"}
+{"type":"coordinate","id":20,"callsign":"ACA123","to":"TOR_CTR","point":"KANUR","altitude_ft":24000}
+{"type":"accept_coordination","id":21,"callsign":"ACA123"}
+{"type":"refuse_coordination","id":22,"callsign":"ACA123"}
 {"type":"amend_flight_plan","id":15,"callsign":"ACA123","route":"KANUR T781 RAPID","altitude_ft":37000}
 ```
 
@@ -70,7 +73,10 @@ digits. `set_final_altitude` sets the controller's final level (RFL).
 `set_direct_to` clears the aircraft direct to a point of its route; an
 empty `point` clears the direct. `correlate` links the flight plan to the
 radar target named by `target` (the flight plan's own callsign when left
-out).
+out). `coordinate` asks controller `to` to agree an entry or exit
+`point` and, unless `altitude_ft` is left out, a level; the answer shows up
+in the flight plan's `entry` / `exit` states. `accept_coordination` and
+`refuse_coordination` answer a request made to me.
 `amend_flight_plan` changes only the fields it carries (`rules`,
 `aircraft_info`, `origin`, `destination`, `alternate`, `true_airspeed_kt`,
 `altitude_ft`, `departure_estimated`, `departure_actual`, `enroute_hours`,
@@ -162,11 +168,12 @@ Empty values are omitted.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,
- "facility":6,"name":"..."}
+ "facility":6,"name":"...","ongoing":true}
 ```
 
 An online controller. `facility`: 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP/DEP,
-6 CTR, 0 unknown.
+6 CTR, 0 unknown. `ongoing` is set when the controller can answer
+coordination requests.
 
 ```json
 {"type":"remove","kind":"aircraft","callsign":"ACA123"}

@@ -226,6 +226,7 @@ impl Generator {
                 frequency_mhz: 132.35,
                 facility: 6,
                 name: "Simulated".into(),
+                ongoing: true,
             }),
             ServerMessage::Controller(Controller {
                 callsign: NEIGHBOUR.into(),
@@ -233,6 +234,7 @@ impl Generator {
                 frequency_mhz: 134.15,
                 facility: 6,
                 name: "Simulated neighbour".into(),
+                ongoing: true,
             }),
         ];
         for a in &self.aircraft {
@@ -337,10 +339,25 @@ impl Generator {
             }
         }
 
-        // Arrivals into CYUL report their distance to go now and then.
+        // Arrivals into CYUL report their distance to go now and then, and
+        // the neighbour answers my coordination requests.
         self.until_distance_s -= dt_s;
         if self.until_distance_s <= 0.0 {
             self.until_distance_s += 10.0;
+            for a in &mut self.aircraft {
+                let mut answered = false;
+                for c in [&mut a.plan.entry, &mut a.plan.exit].into_iter().flatten() {
+                    for state in [&mut c.point_state, &mut c.altitude_state] {
+                        if *state == situ_proto::COORDINATION_REQUESTED_BY_ME {
+                            *state = situ_proto::COORDINATION_ACCEPTED;
+                            answered = true;
+                        }
+                    }
+                }
+                if answered {
+                    out.push(ServerMessage::FlightPlan(published(a)));
+                }
+            }
             for a in &self.aircraft {
                 if a.plan.destination == "CYUL" && !a.on_ground {
                     out.push(ServerMessage::FlightPlan(published(a)));
@@ -435,6 +452,50 @@ impl Generator {
             ClientMessage::Uncorrelate(_) => {
                 a.uncorrelated = true;
                 Ok(())
+            }
+            ClientMessage::Coordinate(c) => {
+                if c.to != NEIGHBOUR {
+                    Err(format!("cannot coordinate with {}", c.to))
+                } else {
+                    // Mine leave through the exit point; others enter.
+                    let slot = if mine {
+                        &mut plan.exit
+                    } else {
+                        &mut plan.entry
+                    };
+                    *slot = Some(situ_proto::Coordination {
+                        point: c.point.clone(),
+                        altitude_ft: c.altitude_ft,
+                        point_state: situ_proto::COORDINATION_REQUESTED_BY_ME,
+                        altitude_state: if c.altitude_ft > 0 {
+                            situ_proto::COORDINATION_REQUESTED_BY_ME
+                        } else {
+                            situ_proto::COORDINATION_NONE
+                        },
+                    });
+                    Ok(())
+                }
+            }
+            ClientMessage::AcceptCoordination(_) | ClientMessage::RefuseCoordination(_) => {
+                let answer = if matches!(cmd, ClientMessage::AcceptCoordination(_)) {
+                    situ_proto::COORDINATION_ACCEPTED
+                } else {
+                    situ_proto::COORDINATION_REFUSED
+                };
+                let mut found = false;
+                for c in [&mut plan.entry, &mut plan.exit].into_iter().flatten() {
+                    for state in [&mut c.point_state, &mut c.altitude_state] {
+                        if *state == situ_proto::COORDINATION_REQUESTED_BY_OTHER {
+                            *state = answer;
+                            found = true;
+                        }
+                    }
+                }
+                if found {
+                    Ok(())
+                } else {
+                    Err("no coordination asked of you".into())
+                }
             }
             // Simulated targets only ever match their own flight plan.
             ClientMessage::Correlate(c) => {
@@ -824,6 +885,36 @@ pub fn read_recording(reader: impl BufRead) -> std::io::Result<Vec<Recorded>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_neighbour_accepts_coordination() {
+        let mut sim = Generator::new(7, 10);
+        let callsign = sim.aircraft[0].callsign.clone();
+        let coordinate = |to: &str| {
+            ClientMessage::Coordinate(situ_proto::Coordinate {
+                id: 1,
+                callsign: callsign.clone(),
+                to: to.into(),
+                point: "KANUR".into(),
+                altitude_ft: 24000,
+            })
+        };
+        assert!(sim.apply(&coordinate("NOBODY")).0.is_err());
+        assert_eq!(sim.apply(&coordinate(NEIGHBOUR)).0, Ok(()));
+        let plan = &sim.aircraft[0].plan;
+        let c = plan.exit.as_ref().or(plan.entry.as_ref()).unwrap();
+        assert_eq!(c.altitude_state, situ_proto::COORDINATION_REQUESTED_BY_ME);
+        sim.step(11.0);
+        let plan = &sim.aircraft[0].plan;
+        let c = plan.exit.as_ref().or(plan.entry.as_ref()).unwrap();
+        assert_eq!(
+            (c.point_state, c.altitude_state),
+            (
+                situ_proto::COORDINATION_ACCEPTED,
+                situ_proto::COORDINATION_ACCEPTED
+            )
+        );
+    }
 
     #[test]
     fn uncorrelate_and_correlate() {

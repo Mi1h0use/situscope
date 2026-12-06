@@ -116,6 +116,7 @@ struct Controller {
     double frequencyMhz = 0.0;
     int facility = 0;
     std::string name;
+    bool ongoing = false;  // can answer ongoing coordination
 };
 
 // Each function returns one JSON object without a trailing newline.
@@ -171,6 +172,9 @@ struct Command {
         SetAssignedHeading,
         SetDirectTo,
         Correlate,
+        Coordinate,
+        AcceptCoordination,
+        RefuseCoordination,
         AmendFlightPlan,
     };
     Kind kind = Kind::Select;
@@ -178,9 +182,9 @@ struct Command {
     std::string callsign;
     std::string to;       // HandoffInitiate; Correlate: the radar target
                           // callsign, empty for the flight plan's own
-    int altitudeFt = 0;   // SetClearedAltitude
+    int altitudeFt = 0;   // SetClearedAltitude; Coordinate (0 for the point only)
     std::string text;     // SetScratchpad; SetCommType: v, r or t;
-                          // SetGroundState; SetSquawk; SetDirectTo: point
+                          // SetGroundState; SetSquawk; SetDirectTo, Coordinate: point
                           // name, empty to clear
     bool cleared = false; // SetCleared
     int value = 0;        // SetAssignedSpeed (kt), SetAssignedMach (x100),

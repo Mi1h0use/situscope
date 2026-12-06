@@ -441,13 +441,14 @@ std::string toLine(const ActiveAirports& a) {
 }
 
 std::string toLine(const Controller& c) {
-    return Object("controller")
-        .str("callsign", c.callsign)
+    Object o("controller");
+    o.str("callsign", c.callsign)
         .optStr("position_id", c.positionId)
         .number("frequency_mhz", c.frequencyMhz, 3)
         .integer("facility", c.facility)
-        .optStr("name", c.name)
-        .done();
+        .optStr("name", c.name);
+    if (c.ongoing) o.boolean("ongoing", true);
+    return o.done();
 }
 
 std::string removeAircraftLine(const std::string& callsign) {
@@ -597,6 +598,25 @@ ParseResult parseCommand(const std::string& line, Command& out, std::string& err
         out.kind = *type == "set_assigned_speed" ? Kind::SetAssignedSpeed
                    : *type == "set_assigned_mach" ? Kind::SetAssignedMach
                                                   : Kind::SetAssignedHeading;
+    } else if (*type == "coordinate") {
+        const std::string* to = field("to");
+        const std::string* point = field("point");
+        const std::string* altitude = field("altitude_ft");
+        if (!to || to->empty() || !point || point->empty() || point->size() > 16) {
+            error = "missing to or point";
+            return ParseResult::Invalid;
+        }
+        if (altitude && (!signedNumber(*altitude, out.altitudeFt) || out.altitudeFt < 0)) {
+            error = "invalid altitude_ft";
+            return ParseResult::Invalid;
+        }
+        out.to = toLatin1(*to);
+        out.text = toLatin1(*point);
+        out.kind = Kind::Coordinate;
+    } else if (*type == "accept_coordination") {
+        out.kind = Kind::AcceptCoordination;
+    } else if (*type == "refuse_coordination") {
+        out.kind = Kind::RefuseCoordination;
     } else if (*type == "correlate") {
         if (const std::string* target = field("target")) out.to = toLatin1(*target);
         out.kind = Kind::Correlate;

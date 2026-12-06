@@ -40,6 +40,7 @@ fn parses_messages_written_by_the_bridge() {
     };
     assert_eq!(c.name, "René Lévesque");
     assert_eq!(c.frequency_mhz, 132.35);
+    assert!(c.ongoing);
     assert_eq!(c.facility, 6);
 
     let ServerMessage::FlightPlan(f) = &msgs[2] else {

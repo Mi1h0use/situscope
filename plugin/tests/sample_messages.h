@@ -96,6 +96,7 @@ inline std::vector<Sample> sampleMessages() {
     controller.positionId = "MT";
     controller.frequencyMhz = 132.35;
     controller.facility = 6;
+    controller.ongoing = true;
     // Latin-1 bytes, as EuroScope would hand them over.
     controller.name = "Ren\xE9 L\xE9vesque";
 
