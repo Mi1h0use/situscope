@@ -81,6 +81,11 @@ inline std::vector<Sample> sampleMessages() {
     plan.fuelHours = "3";
     plan.fuelMinutes = "10";
     plan.routePoints = {{"CYUL", "", 0, ""}, {"KANUR", "T781", 0, "2350"}, {"CYYZ", "", 3, "0040"}};
+    plan.routePoints[1].hasPosition = true;
+    plan.routePoints[1].lat = 45.123456;
+    plan.routePoints[1].lon = -75.5;
+    plan.routeCalculatedIndex = 0;
+    plan.routeAssignedIndex = 1;
 
     FlightPlan minimal;
     minimal.callsign = "CFABC";

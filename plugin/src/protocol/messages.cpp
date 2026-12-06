@@ -396,9 +396,16 @@ std::string toLine(const FlightPlan& f) {
                 json += ",\"eta\":";
                 appendEscaped(json, p.eta);
             }
+            if (p.hasPosition && std::isfinite(p.lat) && std::isfinite(p.lon)) {
+                char buf[64];
+                std::snprintf(buf, sizeof buf, ",\"lat\":%.6f,\"lon\":%.6f", p.lat, p.lon);
+                json += buf;
+            }
             json += '}';
         }
         o.raw("route_points", json + "]");
+        if (f.routeCalculatedIndex >= 0) o.integer("route_calculated_index", f.routeCalculatedIndex);
+        if (f.routeAssignedIndex >= 0) o.integer("route_assigned_index", f.routeAssignedIndex);
     }
     if (!f.entry.point.empty() || f.entry.altitudeFt > 0) o.raw("entry", coordination(f.entry));
     if (!f.exit.point.empty() || f.exit.altitudeFt > 0) o.raw("exit", coordination(f.exit));

@@ -182,6 +182,9 @@ impl Generator {
         aircraft.dedup_by(|a, b| a.callsign == b.callsign);
         let mut events = Rng(seed ^ 0x5eed_5eed_5eed_5eed);
         aircraft.extend(ground_departures(&mut events));
+        for a in &mut aircraft {
+            a.plan.route_points = planned_route(&a.plan, a.lat, a.lon);
+        }
         Self {
             rng,
             events,
@@ -489,6 +492,11 @@ impl Generator {
                 set(&mut plan.enroute_minutes, &m.enroute_minutes);
                 set(&mut plan.fuel_hours, &m.fuel_hours);
                 set(&mut plan.fuel_minutes, &m.fuel_minutes);
+                if m.route.is_some() {
+                    // Recompiled from the new route text, without positions.
+                    plan.route_points.clear();
+                    plan.route_assigned_index = -1;
+                }
                 set(&mut plan.route, &m.route);
                 set(&mut plan.remarks, &m.remarks);
                 if let Some(tas) = m.true_airspeed_kt {
@@ -577,9 +585,80 @@ fn published(a: &Aircraft) -> FlightPlan {
         } else {
             plan.true_airspeed_kt
         },
-        route_points: route_points(plan),
+        route_points: if plan.route_points.is_empty() {
+            route_points(plan)
+        } else {
+            plan.route_points.clone()
+        },
+        route_calculated_index: current_leg(&plan.route_points, a.lat, a.lon),
         ..plan.clone()
     }
+}
+
+/// Where the simulated airports are.
+fn airport_position(icao: &str) -> Option<(f64, f64)> {
+    Some(match icao {
+        "CYUL" => (CENTER_LAT, CENTER_LON),
+        "CYOW" => (45.3225, -75.6692),
+        "CYQB" => (46.7911, -71.3933),
+        "CYYZ" => (43.6772, -79.6306),
+        "CYHZ" => (44.8808, -63.5086),
+        "KBOS" => (42.3656, -71.0096),
+        "KJFK" => (40.6398, -73.7789),
+        "CYMX" => (45.6795, -74.0387),
+        _ => return None,
+    })
+}
+
+/// A route with positions: the origin, three made-up fixes spread between
+/// the aircraft and its destination, and the destination.
+fn planned_route(plan: &FlightPlan, lat: f64, lon: f64) -> Vec<situ_proto::RoutePoint> {
+    let point = |name: String, at: Option<(f64, f64)>| situ_proto::RoutePoint {
+        name,
+        airway_class: situ_proto::AIRWAY_NO_DATA_DIRECT,
+        lat: at.map(|p| p.0),
+        lon: at.map(|p| p.1),
+        ..Default::default()
+    };
+    let mut points = vec![point(plan.origin.clone(), airport_position(&plan.origin))];
+    if let Some((dlat, dlon)) = airport_position(&plan.destination) {
+        let tag = plan.destination.get(1..).unwrap_or("SIM");
+        for i in 1..=3 {
+            let f = i as f64 / 4.0;
+            let at = (lat + (dlat - lat) * f, lon + (dlon - lon) * f);
+            points.push(point(format!("{tag}{i:02}"), Some(at)));
+        }
+    }
+    points.push(point(
+        plan.destination.clone(),
+        airport_position(&plan.destination),
+    ));
+    points
+}
+
+/// Index of the route leg closest to the aircraft; -1 without positions.
+fn current_leg(points: &[situ_proto::RoutePoint], lat: f64, lon: f64) -> i32 {
+    let xy = |p: &situ_proto::RoutePoint| {
+        Some(((p.lon? - lon) * CENTER_LAT.to_radians().cos(), p.lat? - lat))
+    };
+    let mut best = (-1, f64::MAX);
+    for (i, pair) in points.windows(2).enumerate() {
+        let (Some(a), Some(b)) = (xy(&pair[0]), xy(&pair[1])) else {
+            continue;
+        };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (-(a.0 * dx + a.1 * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = (a.0 + t * dx).hypot(a.1 + t * dy);
+        if d < best.1 {
+            best = (i as i32, d);
+        }
+    }
+    best.0
 }
 
 /// The route as plain points, all direct, as a compiled route would list
@@ -705,6 +784,22 @@ pub fn read_recording(reader: impl BufRead) -> std::io::Result<Vec<Recorded>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_have_positions_and_a_current_leg() {
+        let plan = FlightPlan {
+            origin: "CYOW".into(),
+            destination: "CYQB".into(),
+            ..Default::default()
+        };
+        let route = planned_route(&plan, CENTER_LAT, CENTER_LON);
+        let names: Vec<_> = route.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["CYOW", "YQB01", "YQB02", "YQB03", "CYQB"]);
+        assert!(route.iter().all(|p| p.lat.is_some() && p.lon.is_some()));
+        // Just past the second fix, the aircraft is on the leg it starts.
+        let (lat, lon) = (route[2].lat.unwrap(), route[2].lon.unwrap());
+        assert_eq!(current_leg(&route, lat + 0.01, lon + 0.02), 2);
+    }
 
     #[test]
     fn deterministic_and_moving() {

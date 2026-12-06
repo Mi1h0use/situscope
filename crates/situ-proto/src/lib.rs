@@ -302,6 +302,14 @@ pub struct FlightPlan {
     /// The route as the source compiled it, point by point.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_points: Vec<RoutePoint>,
+    /// Index in `route_points` where the leg the aircraft is flying starts;
+    /// -1 when unknown.
+    #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
+    pub route_calculated_index: i32,
+    /// Index in `route_points` of the point it was cleared direct to; -1
+    /// when none.
+    #[serde(default = "minus_one", skip_serializing_if = "is_negative")]
+    pub route_assigned_index: i32,
 }
 
 /// One point of a compiled route.
@@ -318,6 +326,11 @@ pub struct RoutePoint {
     /// unknown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub eta: String,
+    /// Position, when the source knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
 }
 
 /// Airway classifications, as EuroScope numbers them.
@@ -427,6 +440,8 @@ impl Default for FlightPlan {
             fuel_hours: String::new(),
             fuel_minutes: String::new(),
             route_points: Vec::new(),
+            route_calculated_index: -1,
+            route_assigned_index: -1,
         }
     }
 }

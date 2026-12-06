@@ -99,6 +99,12 @@ fn parses_messages_written_by_the_bridge() {
         f.route_points[2].airway_class,
         situ_proto::AIRWAY_NO_DATA_DIRECT
     );
+    assert_eq!(
+        (f.route_points[1].lat, f.route_points[1].lon),
+        (Some(45.123456), Some(-75.5))
+    );
+    assert_eq!(f.route_points[0].lat, None);
+    assert_eq!((f.route_calculated_index, f.route_assigned_index), (0, 1));
     assert!(f.entry.is_none());
     assert_eq!(f.distance_to_destination_nm, 271.5);
 

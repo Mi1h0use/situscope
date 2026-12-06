@@ -148,8 +148,11 @@ controller, 4 accepted, 5 refused, 6 manually accepted).
 `fuel_hours` / `fuel_minutes` as filed. `route_points` is the route as
 EuroScope compiled it: each point's `name`, the `airway` from the previous
 point (empty for direct), `airway_class` (0 valid, 1 wrong direction, 2 not
-connected, 3 direct without data) and `eta` (`HHMM` UTC, omitted for points
-passed). Empty values are omitted.
+connected, 3 direct without data), `eta` (`HHMM` UTC, omitted for points
+passed) and `lat` / `lon` when known. `route_calculated_index` is the point
+where the leg the aircraft is flying starts, and `route_assigned_index` the
+point it was cleared direct to; both are omitted when unknown or none.
+Empty values are omitted.
 
 ```json
 {"type":"controller","callsign":"MTL_CTR","position_id":"MT","frequency_mhz":132.350,

@@ -217,6 +217,7 @@ mod tests {
             airway: airway.into(),
             airway_class: class,
             eta: eta.into(),
+            ..Default::default()
         };
         let rows = route_rows(&[
             p("EDDF", "", 0, ""),

@@ -80,8 +80,13 @@ struct FlightPlan {
         std::string airway;
         int airwayClass = 0;
         std::string eta;  // HHMM UTC, empty when passed or unknown
+        bool hasPosition = false;
+        double lat = 0.0;
+        double lon = 0.0;
     };
     std::vector<RoutePoint> routePoints;
+    int routeCalculatedIndex = -1;  // start of the leg the aircraft is on
+    int routeAssignedIndex = -1;    // the direct-to point
     struct Coordination {
         std::string point;
         int altitudeFt = 0;

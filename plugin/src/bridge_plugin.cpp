@@ -362,8 +362,14 @@ void BridgePlugin::publishFlightPlan(CFlightPlan& fp) {
         }
         int minutes = route.GetPointDistanceInMinutes(i);
         if (minutes >= 0) p.eta = etaIn(minutes);
+        CPosition position = route.GetPointPosition(i);
+        p.hasPosition = position.m_Latitude != 0.0 || position.m_Longitude != 0.0;
+        p.lat = position.m_Latitude;
+        p.lon = position.m_Longitude;
         f.routePoints.push_back(p);
     }
+    f.routeCalculatedIndex = route.GetPointsCalculatedIndex();
+    f.routeAssignedIndex = route.GetPointsAssignedIndex();
     char capabilities = data.GetCapibilities();
     if (capabilities > ' ' && capabilities != '?') f.capabilities = std::string(1, capabilities);
     f.remarks = text(data.GetRemarks());
